@@ -77,6 +77,10 @@ export function BooksProvider({ children }) {
   // Фильтр живёт в контексте, чтобы сохраняться при возврате из карточки книги.
   const [filter, setFilter] = useState('all');
 
+  // Поиск по своим книгам тоже живёт в контексте: запрос должен
+  // сохраняться при переходе в карточку книги и обратно.
+  const [searchQuery, setSearchQuery] = useState('');
+
   // Черновики — книги которые ещё не в localStorage
   const [drafts, setDrafts] = useState({});
   const draftsRef = sharedDraftsRef;
@@ -112,12 +116,14 @@ export function BooksProvider({ children }) {
     };
   }, []);
 
-  // При смене пользователя загружаем только книги (обложки восстанавливаются при монтировании провайдера)
+  // При смене пользователя загружаем только книги (обложки восстанавливаются при монтировании провайдера).
+  // Поиск сбрасываем, чтобы запрос одного пользователя не скрывал книги другого.
   useEffect(() => {
     if (!initializedRef.current) return;
     const next = loadBooks(user);
     booksRef.current = next;
     setBooks(next);
+    setSearchQuery('');
   }, [user]);
 
   const commit = useCallback((nextBooks) => {
@@ -319,8 +325,36 @@ export function BooksProvider({ children }) {
   );
 
   const value = useMemo(
-    () => ({ books, filter, setFilter, drafts, createDraft, removeDraft, saveDraft, addBook, updateBook, removeBook, uploadCover, removeCover }),
-    [books, filter, drafts, createDraft, removeDraft, saveDraft, addBook, updateBook, removeBook, uploadCover, removeCover],
+    () => ({
+      books,
+      filter,
+      setFilter,
+      searchQuery,
+      setSearchQuery,
+      drafts,
+      createDraft,
+      removeDraft,
+      saveDraft,
+      addBook,
+      updateBook,
+      removeBook,
+      uploadCover,
+      removeCover,
+    }),
+    [
+      books,
+      filter,
+      searchQuery,
+      drafts,
+      createDraft,
+      removeDraft,
+      saveDraft,
+      addBook,
+      updateBook,
+      removeBook,
+      uploadCover,
+      removeCover,
+    ],
   );
 
   return <BooksContext.Provider value={value}>{children}</BooksContext.Provider>;

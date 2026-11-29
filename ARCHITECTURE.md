@@ -1,6 +1,6 @@
 # ARCHITECTURE.md — «Дневник читателя»
 
-**Дата последнего обновления:** 2026-11-21
+**Дата последнего обновления:** 2026-11-30
 
 ## 1. Обзор
 
@@ -26,9 +26,9 @@ src/
   main.jsx                          — Точка входа
   context/
     AuthContext.jsx                 — Состояние авторизации
-    BooksContext.jsx                — Глобальное состояние (список, фильтр, CRUD, черновики)
+    BooksContext.jsx                — Глобальное состояние (список, фильтр, поиск, CRUD, черновики)
   pages/
-    ListPage.jsx                    — /  : сетка книг, фильтр, счётчик, кнопка «Выход»
+    ListPage.jsx                    — /  : сетка книг, поиск, фильтр, счётчик, кнопка «Выход»
     SearchPage.jsx                  — /search : поиск по Open Library
     BookPage.jsx                    — /book/:id : карточка одной книги
   components/
@@ -50,12 +50,12 @@ src/
 |---|---|
 | `App.jsx` | Создаёт `createBrowserRouter` с маршрутами `/login`, `/`, `/search`, `/book/:id`, `*` → `/`. `ProtectedRoute` оборачивает защищённые маршруты. |
 | `AuthContext.jsx` | Держит `isAuthenticated`, `email`, `login`, `logout`, `verify`. `sessionStorage` для токена (24 часа). |
-| `BooksContext.jsx` | Держит `books`, `filter`, `drafts`. Передаёт `user` (email) в `storage.js` для персонификации ключей. |
+| `BooksContext.jsx` | Держит `books`, `filter`, `searchQuery`, `drafts`. Передаёт `user` (email) в `storage.js` для персонификации ключей. Поиск сбрасывается при смене пользователя. |
 | `LoginPage.jsx` | Экран `/login`: email → код (одно большое поле) → проверка → успешный вход. После ввода кода: «Вхожу…» → «✓ Вход подтверждён» → автоматический переход на `/`. |
 | `CodeInput.jsx` | Одно большое поле для ввода 6-значного кода (моноширинный шрифт, placeholder `000000`). |
 | `storage.js` | Низкоуровневый доступ к `localStorage`. `getUserStorageKey(user)` формирует персонифицированный ключ. `loadBooks`, `saveBook`, `deleteBook` принимают `user`. |
 | `openlibrary.js` | Функция `searchBooks(query, signal)` → GET к Open Library с полями `key,title,author_name,first_publish_year,cover_i`. `AbortController` для отмены устаревших запросов. |
-| `ListPage.jsx` | Фильтрует `books` по `filter`, показывает счётчик с русскими склонениями, рендерит `BookCard` в `.book-grid`. |
+| `ListPage.jsx` | Фильтрует `books` по `filter` и `searchQuery` (название + автор), показывает счётчик с русскими склонениями и строку «Найдено: N», рендерит `BookCard` в `.book-grid`. |
 | `SearchPage.jsx` | Debounce 400 мс → `searchBooks`. Результаты помечаются как уже добавленные по `sourceKey` (проверка и против `books`, и против `drafts`). |
 | `BookPage.jsx` | Форму с полями `status`, `rating`, `notes`. `useBlocker` + `beforeunload` для защиты от ухода без сохранения. Кнопка «Сохранить» меняет состояние. |
 | `BookCard.jsx` | `<Link to="/book/:id">` → обложка + название + автор. |
@@ -110,6 +110,7 @@ src/
 |---|---|---|
 | `books` | `BooksContext` | Массив из `localStorage`, загружается при маунте и при смене пользователя (`useEffect` по `user`). `loadBooks(user)` с защитой от битого JSON. |
 | `filter` | `BooksContext` | Текущий статусный фильтр. Живёт в контексте, а не в URL, поэтому не сбрасывается при возврате из карточки. |
+| `searchQuery` | `BooksContext` | Запрос поиска по своим книгам (название + автор). Живёт в контексте, чтобы сохраняться при возврате из карточки; сбрасывается при смене пользователя и при пустой библиотеке. |
 | `drafts` | `BooksContext` | Словарь `{ [sourceKey]: Book }` — книги, выбранные из поиска, но ещё не сохранённые в `localStorage`. |
 | `form` | `BookPage` | Копия `{ status, rating, notes }` для редактирования. |
 | `baseline` | `BookPage` | Снимок `form` при загрузке. Сравнивается с `form` для определения `isDirty`. |
@@ -149,7 +150,7 @@ navigate(`/book/${book.id}`, { state: { isNew: true, sourceKey } })
 | Лимит ~5 МБ | Практически не ограничен для v1, но при сотнях книг с длинными заметками может упереться |
 | Нет поиска по своим заметкам | Данные только в `localStorage`, без индекса |
 | Mock-авторизация | Код показывается в UI, sessionStorage plain text. Не защищает данные. |
-| Фильтр не в URL | При прямом переходе на `/` фильтр всегда `'all'` |
+| Фильтр и поиск не в URL | При прямом переходе на `/` фильтр всегда `'all'`, поиск пустой; после F5 запрос сбрасывается |
 | Нет экспорта / импорта JSON | Не входит в v1 |
 | Нет обработки переполнения `localStorage` | `saveBook` выбрасывает ошибку, пользователь видит «Не удалось сохранить изменения» |
 

@@ -44,7 +44,7 @@ pnpm preview
 - **Кастомные обложки:** `src/lib/cover-store.js` — IndexedDB обёртка (`saveCover`, `loadCover`, `deleteCover`, `loadAllBookIds`, `clearAllCovers`). Кастомные обложки хранятся как blob, восстанавливаются при загрузке страницы. `book.openLibraryCoverUrl` — оригинальный URL из Open Library, используется как fallback при удалении кастомной обложки.
 - **Mock-данные:** `src/lib/auth.js` — карта `user@example.com → 123456`, `reader@example.com → 654321`, любой другой → `000000`.
 - **Поиск:** `src/lib/openlibrary.js` → `https://openlibrary.org/search.json`, debounce 400 мс, `AbortController`.
-- **Контекст:** `src/context/BooksContext.jsx` — `addBook`, `updateBook`, `removeBook`, `uploadCover(bookId, file)`, `removeCover(bookId, fallbackUrl)`, `createDraft`, `saveDraft`, `removeDraft`, фильтр статуса. `addBook` идемпотентен по `sourceKey`. `uploadCover` сохраняет blob в IndexedDB и обновляет `coverUrl` в books state. `src/context/AuthContext.jsx` — состояние авторизации.
+- **Контекст:** `src/context/BooksContext.jsx` — `addBook`, `updateBook`, `removeBook`, `uploadCover(bookId, file)`, `removeCover(bookId, fallbackUrl)`, `createDraft`, `saveDraft`, `removeDraft`, фильтр статуса, `searchQuery` / `setSearchQuery`. Поиск идёт по названию и автору без учёта регистра; запрос живёт в контексте, чтобы сохраняться при возврате из карточки, и сбрасывается при смене пользователя и при пустой библиотеке. Поле поиска на главной скрыто, если книг нет. `addBook` идемпотентен по `sourceKey`. `uploadCover` сохраняет blob в IndexedDB и обновляет `coverUrl` в books state. `src/context/AuthContext.jsx` — состояние авторизации.
 - **Структура:**
 
   ```
@@ -75,6 +75,7 @@ pnpm preview
 | Сохранение существующей | Rating 0–5, заметки, статус, `updatedAt` меняется |
 | Удаление | С подтверждением (`window.confirm`) |
 | Фильтр | Сохраняется при возврате из карточки, счётчик «X из Y» |
+| Поиск по библиотеке | Поле под шапкой; поиск по названию/автору без учёта регистра, «ё»/«е», слова в любом порядке; работает вместе с фильтром; «Найдено: N»; пустой результат с «Очистить поиск»; запрос сохраняется при возврате из карточки; поле скрыто при 0 книг |
 | Дизайн | Тёмная палитра DESIGN.md, без теней/градиентов |
 | Консоль | Нет ошибок и необработанных исключений |
 | Мобильный | ≤ 600px — 3 колонки, нет горизонтального скролла |

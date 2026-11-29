@@ -514,6 +514,35 @@ a {
   font-size: 14px;
 }
 
+/* Library search */
+
+.library-search {
+  margin-bottom: 16px;
+}
+
+.library-search__row {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.library-search__field {
+  flex: 1 1 auto;
+  margin: 0;
+}
+
+.library-search__clear {
+  flex: 0 0 auto;
+  padding-bottom: 8px;
+  white-space: nowrap;
+}
+
+.library-search__found {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
 /* Search */
 
 .search-bar {
@@ -818,6 +847,17 @@ select.input option {
 }
 
 @media (max-width: 600px) {
+  .library-search__row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .library-search__clear {
+    align-self: flex-start;
+    padding-bottom: 0;
+  }
+
   .book-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 12px;
