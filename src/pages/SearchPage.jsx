@@ -1,14 +1,30 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import BookCover from '../components/BookCover.jsx';
-import { useBooks } from '../context/BooksContext.jsx';
+import { draftsRef, useBooks } from '../context/BooksContext.jsx';
 import { searchBooks } from '../lib/openlibrary.js';
 
 const DEBOUNCE_MS = 400;
+const YEAR_PATTERN = /^\d+$/;
+
+/**
+ * Год для SQL-колонки year: целое число > 0 либо null.
+ * Строки с мусором, дробные значения, NaN, 0 и отрицательные числа
+ * не должны попадать ни в черновик, ни в Supabase.
+ */
+function normalizeYear(value) {
+  if (value === null || value === undefined) return null;
+
+  const text = String(value).trim();
+  if (!YEAR_PATTERN.test(text)) return null;
+
+  const year = Number(text);
+  return Number.isSafeInteger(year) && year > 0 ? year : null;
+}
 
 export default function SearchPage() {
   const navigate = useNavigate();
-  const { books, drafts, createDraft } = useBooks();
+  const { books, booksLoading, drafts, createDraft } = useBooks();
 
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
@@ -16,6 +32,7 @@ export default function SearchPage() {
   const [status, setStatus] = useState('idle'); // idle | loading | success | error
   const [attempt, setAttempt] = useState(0);
   const [manualMode, setManualMode] = useState(false);
+  const [addMessage, setAddMessage] = useState('');
 
   const [manualForm, setManualForm] = useState({
     title: '',
@@ -62,8 +79,28 @@ export default function SearchPage() {
   }, [debouncedQuery, attempt]);
 
   function handleAdd(item) {
-    // Создаём черновик (не в localStorage) и навигуем на страницу книги
-    const book = createDraft(item);
+    // Пока библиотека не загружена, нельзя понять, есть ли уже такая книга.
+    if (booksLoading) {
+      setAddMessage('Книги ещё загружаются. Подождите немного.');
+      return;
+    }
+
+    if (item.sourceKey) {
+      if (books.some((book) => book.sourceKey === item.sourceKey)) {
+        setAddMessage('Эта книга уже есть в дневнике.');
+        return;
+      }
+
+      // Живой ref защищает от двойного клика до перерендера с новым drafts.
+      if (draftsRef.current[item.sourceKey]) {
+        setAddMessage('Эта книга уже добавлена. Откройте её из списка книг.');
+        return;
+      }
+    }
+
+    setAddMessage('');
+    // Создаём черновик (не в localStorage) и переходим на страницу книги.
+    const book = createDraft({ ...item, year: normalizeYear(item.year) });
     navigate(`/book/${book.id}`, { state: { isNew: true, sourceKey: item.sourceKey } });
   }
 
@@ -73,12 +110,19 @@ export default function SearchPage() {
 
   function handleManualAdd(event) {
     event.preventDefault();
+
+    if (booksLoading) {
+      setAddMessage('Книги ещё загружаются. Подождите немного.');
+      return;
+    }
+
     if (!manualForm.title.trim()) return;
 
+    setAddMessage('');
     const draft = createDraft({
       title: manualForm.title.trim(),
       author: manualForm.author.trim() || '',
-      year: manualForm.year ? Number(manualForm.year) : null,
+      year: normalizeYear(manualForm.year),
       coverUrl: manualForm.coverUrl.trim() || null,
       sourceKey: null,
     });
@@ -88,6 +132,7 @@ export default function SearchPage() {
   function handleManualCancel() {
     setManualMode(false);
     setManualForm({ title: '', author: '', year: '', coverUrl: '' });
+    setAddMessage('');
   }
 
   return (
@@ -98,6 +143,18 @@ export default function SearchPage() {
           ← Назад
         </Link>
       </header>
+
+      {booksLoading && (
+        <p className="hint" role="status" aria-live="polite">
+          Загружаем вашу библиотеку… Пока нельзя добавлять книги.
+        </p>
+      )}
+
+      {addMessage && (
+        <p className="field__error" role="alert">
+          {addMessage}
+        </p>
+      )}
 
       {!manualMode && (
         <>
@@ -110,7 +167,10 @@ export default function SearchPage() {
                 value={query}
                 placeholder="Например, Мастер и Маргарита"
                 autoFocus
-                onChange={(event) => setQuery(event.target.value)}
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  if (addMessage) setAddMessage('');
+                }}
               />
             </label>
             <button
@@ -163,7 +223,12 @@ export default function SearchPage() {
                         {drafts[item.sourceKey] ? '✓ Добавлено' : '✓ В дневнике'}
                       </span>
                     ) : (
-                      <button type="button" className="button button--primary" onClick={() => handleAdd(item)}>
+                      <button
+                        type="button"
+                        className="button button--primary"
+                        onClick={() => handleAdd(item)}
+                        disabled={booksLoading}
+                      >
                         Добавить
                       </button>
                     )}
@@ -209,8 +274,9 @@ export default function SearchPage() {
               type="number"
               value={manualForm.year}
               placeholder="Например, 1967"
-              min="0"
+              min="1"
               max="9999"
+              step="1"
               onChange={(event) => setManualForm((f) => ({ ...f, year: event.target.value }))}
             />
           </label>
@@ -230,7 +296,7 @@ export default function SearchPage() {
             <button
               type="submit"
               className="button button--primary"
-              disabled={!manualForm.title.trim()}
+              disabled={booksLoading || !manualForm.title.trim()}
             >
               Далее
             </button>

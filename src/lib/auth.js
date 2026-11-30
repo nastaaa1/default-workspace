@@ -1,28 +1,10 @@
 /**
- * Mock-данные для входа по коду на почту.
+ * Валидация email и тексты ошибок Supabase Auth.
  *
- * ВАЖНО: Это UI-прототип, а не реальная система авторизации.
- * Код показывается прямо в интерфейсе, данные не шифруются.
- * НЕ используйте как защиту данных.
+ * Здесь намеренно нет mock-данных: вход выполняется через Supabase Auth.
+ * Тексты ошибок не содержат email, пароль и исходное сообщение Supabase,
+ * чтобы секреты не попадали в интерфейс и консоль.
  */
-
-/**
- * Карта email → код.
- */
-export const MOCK_CODES = /** @type {const} */ ({
-  'user@example.com': '123456',
-  'reader@example.com': '654321',
-});
-
-/**
- * Время жизни кода в мс (5 минут).
- */
-export const CODE_TTL_MS = 5 * 60 * 1000;
-
-/**
- * Имя ключа в sessionStorage для токена авторизации.
- */
-export const AUTH_TOKEN_KEY = 'authToken';
 
 /**
  * Проверяет простой email: содержит «@» и хотя бы один символ до/после.
@@ -32,16 +14,39 @@ export function isValidEmail(email) {
 }
 
 /**
- * Возвращает код для mock-email. Для любого другого — возвращает '000000'.
+ * Переводит ошибку Supabase Auth в короткий текст для интерфейса.
+ * Исходное сообщение ошибки не используется и не логируется.
  */
-export function getCodeForEmail(email) {
-  return MOCK_CODES[email.toLowerCase()] ?? '000000';
-}
+export function getAuthErrorMessage(error) {
+  const code = typeof error?.code === 'string' ? error.code : '';
+  const status = typeof error?.status === 'number' ? error.status : null;
 
-/**
- * Проверяет, совпадает ли введённый код с mock-кодом для email.
- */
-export function verifyCode(email, code) {
-  const expected = getCodeForEmail(email);
-  return String(code).trim() === expected;
+  switch (code) {
+    case 'invalid_credentials':
+      return 'Неверный email или пароль';
+    case 'email_not_confirmed':
+      return 'Email не подтверждён. Обратитесь к администратору';
+    case 'over_request_rate_limit':
+    case 'over_email_send_rate_limit':
+      return 'Слишком много попыток. Попробуйте позже';
+    case 'weak_password':
+      return 'Слишком простой пароль';
+    default:
+      break;
+  }
+
+  // Сетевая ошибка: запрос до Supabase не дошёл.
+  if (error?.name === 'AuthRetryableFetchError') {
+    return 'Не удалось связаться с сервером. Проверьте соединение и попробуйте ещё раз';
+  }
+
+  if (status === 429) {
+    return 'Слишком много попыток. Попробуйте позже';
+  }
+
+  if (status === 400) {
+    return 'Неверный email или пароль';
+  }
+
+  return 'Не удалось войти. Попробуйте ещё раз';
 }

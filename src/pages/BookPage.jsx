@@ -3,6 +3,10 @@ import { Link, useBlocker, useLocation, useNavigate, useParams } from 'react-rou
 import BookCover from '../components/BookCover.jsx';
 import RatingStars from '../components/RatingStars.jsx';
 import { STATUS_OPTIONS, draftsRef, useBooks } from '../context/BooksContext.jsx';
+import {
+  getBooksErrorMessage,
+  isDuplicateSourceKeyError,
+} from '../lib/books-api.js';
 import { hasCover as hasCustomCover } from '../lib/cover-store.js';
 
 const dateFormatter = new Intl.DateTimeFormat('ru-RU', {
@@ -18,7 +22,7 @@ export default function BookPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const { books, drafts, createDraft, saveDraft, updateBook, removeBook, uploadCover, removeCover } = useBooks();
+  const { books, booksLoading, booksError, drafts, createDraft, removeDraft, saveDraft, updateBook, removeBook, uploadCover, removeCover } = useBooks();
 
   const isNew = Boolean(location.state?.isNew);
   const sourceKey = location.state?.sourceKey;
@@ -37,19 +41,46 @@ export default function BookPage() {
   );
   const [hasSavedAfterAdd, setHasSavedAfterAdd] = useState(!isNew);
   const [saveError, setSaveError] = useState('');
+  const [deleteError, setDeleteError] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
   const bypassRef = useRef(false);
   const [hasCustom, setHasCustom] = useState(false);
   const [coverUploadError, setCoverUploadError] = useState('');
   const fileInputRef = useRef(null);
 
-  // Проверяем наличие кастомной обложки при монтировании
+  // Актуальные значения для асинхронного сценария выхода без сохранения.
+  // Эффект блокировки не должен перезапускаться и повторно спрашивать
+  // подтверждение, пока удаление черновика ещё выполняется.
+  const removeDraftRef = useRef(removeDraft);
+  removeDraftRef.current = removeDraft;
+  const pendingDraftRef = useRef(null);
+  pendingDraftRef.current = { draftBook, sourceKey };
+  const discardPendingRef = useRef(false);
+
+  // Проверяем наличие кастомной обложки при монтировании.
+  // book может быть ещё не загружен при прямом переходе по URL.
+  const bookId = book?.id;
   useEffect(() => {
+    if (!bookId) return undefined;
     let mounted = true;
-    hasCustomCover(book.id).then((has) => {
+    hasCustomCover(bookId).then((has) => {
       if (mounted) setHasCustom(has);
     });
     return () => { mounted = false; };
-  }, [book.id]);
+  }, [bookId]);
+
+  // Форма инициализируется, когда книга появляется после асинхронной загрузки.
+  useEffect(() => {
+    if (!book || form) return;
+    const initial = {
+      status: book.status,
+      rating: book.rating,
+      notes: book.notes,
+    };
+    setForm(initial);
+    setBaseline(initial);
+  }, [book, form]);
 
   /**
    * Обрабатывает загрузку файла обложки.
@@ -117,15 +148,27 @@ export default function BookPage() {
   });
 
   useEffect(() => {
-    if (blocker.state !== 'blocked') return;
+    if (blocker.state !== 'blocked') {
+      discardPendingRef.current = false;
+      return;
+    }
+
+    // Эффект мог перезапуститься из-за обновления контекста, пока
+    // IndexedDB ещё очищается. Не спрашиваем подтверждение второй раз.
+    if (discardPendingRef.current) return;
 
     if (window.confirm('Выйти без сохранения?')) {
-      // Чистим черновик при уходе без сохранения
-      if (draftBook) {
-        const draftKey = sourceKey ?? draftBook.id;
-        removeDraft(draftKey);
-      }
-      blocker.proceed();
+      discardPendingRef.current = true;
+
+      const pending = pendingDraftRef.current;
+      (async () => {
+        // removeDraft дожидается удаления обложки черновика из IndexedDB.
+        if (pending?.draftBook) {
+          const draftKey = pending.sourceKey ?? pending.draftBook.id;
+          await removeDraftRef.current(draftKey);
+        }
+        blocker.proceed();
+      })();
     } else {
       blocker.reset();
     }
@@ -156,7 +199,30 @@ export default function BookPage() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [isDirty]);
 
-  if (!book || !form) {
+  if (!book) {
+    if (booksLoading) {
+      return (
+        <main className="page page--narrow" aria-busy="true">
+          <h1>Загружаем книгу…</h1>
+          <p>Это займёт пару секунд.</p>
+        </main>
+      );
+    }
+
+    if (booksError) {
+      return (
+        <main className="page page--narrow">
+          <h1>Не удалось загрузить книгу</h1>
+          <p className="field__error" role="alert">
+            {booksError}
+          </p>
+          <Link className="link-button" to="/">
+            ← Вернуться к списку
+          </Link>
+        </main>
+      );
+    }
+
     return (
       <main className="page page--narrow">
         <h1>Книга не найдена</h1>
@@ -168,45 +234,105 @@ export default function BookPage() {
     );
   }
 
+  // Книга уже есть, но форма ещё инициализируется после загрузки списка.
+  if (!form) {
+    return (
+      <main className="page page--narrow" aria-busy="true">
+        <h1>Загружаем книгу…</h1>
+      </main>
+    );
+  }
+
   function updateField(patch) {
     setForm((current) => ({ ...current, ...patch }));
     setSaveError('');
   }
 
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     event.preventDefault();
+
+    if (isSaving || isDeleting) return;
+
+    setSaveError('');
+    setIsSaving(true);
 
     try {
       if (draftBook) {
-        // Черновик: ищем ключ по sourceKey, либо по id
+        // Черновик: ключ по sourceKey, либо по id (ручной ввод).
         const draftKey = sourceKey ?? draftBook.id;
-        const saved = saveDraft(draftKey);
-        if (saved) {
-          setForm({ status: saved.status, rating: saved.rating, notes: saved.notes });
-          setBaseline({ status: saved.status, rating: saved.rating, notes: saved.notes });
-          setHasSavedAfterAdd(true);
-        }
-      } else {
-        updateBook(book.id, {
+        const saved = await saveDraft(draftKey, {
           status: form.status,
           rating: form.rating,
           notes: form.notes,
         });
-        setBaseline({ ...form });
+
+        if (!saved) {
+          setSaveError('Черновик не найден. Вернитесь к списку и добавьте книгу снова.');
+          return;
+        }
+
+        // Успех подтверждён сервером: только теперь обновляем baseline.
+        const savedValues = {
+          status: saved.status,
+          rating: saved.rating,
+          notes: saved.notes,
+        };
+        setForm(savedValues);
+        setBaseline(savedValues);
         setHasSavedAfterAdd(true);
+        return;
       }
-      setSaveError('');
-    } catch {
-      setSaveError('Не удалось сохранить изменения');
+
+      const updated = await updateBook(book.id, {
+        status: form.status,
+        rating: form.rating,
+        notes: form.notes,
+      });
+
+      if (!updated) {
+        setSaveError('Книга не найдена. Возможно, её уже удалили.');
+        return;
+      }
+
+      const updatedValues = {
+        status: updated.status,
+        rating: updated.rating,
+        notes: updated.notes,
+      };
+      setForm(updatedValues);
+      setBaseline(updatedValues);
+      setHasSavedAfterAdd(true);
+    } catch (error) {
+      // Дубль source_key — отдельная причина: вторая запись не создаётся,
+      // черновик и введённые данные остаются, навигации нет.
+      if (isDuplicateSourceKeyError(error)) {
+        setSaveError('Эта книга уже добавлена в дневник.');
+      } else {
+        setSaveError(getBooksErrorMessage(error));
+      }
+    } finally {
+      setIsSaving(false);
     }
   }
 
-  function handleDelete() {
+  async function handleDelete() {
+    if (isSaving || isDeleting) return;
     if (!window.confirm('Удалить книгу? Заметки тоже исчезнут')) return;
 
-    bypassRef.current = true;
-    removeBook(book.id);
-    navigate('/', { replace: true });
+    setDeleteError('');
+    setIsDeleting(true);
+
+    try {
+      await removeBook(book.id);
+      // Уходим со страницы только после успешного удаления в Supabase.
+      bypassRef.current = true;
+      navigate('/', { replace: true });
+    } catch (error) {
+      // Книга не удалена: остаёмся на странице и не меняем bypass.
+      setDeleteError(getBooksErrorMessage(error));
+    } finally {
+      setIsDeleting(false);
+    }
   }
 
   return (
@@ -312,6 +438,12 @@ export default function BookPage() {
             </p>
           )}
 
+          {deleteError && (
+            <p className="field__error" role="alert">
+              {deleteError}
+            </p>
+          )}
+
           {coverUploadError && (
             <p className="field__error" role="alert">
               {coverUploadError}
@@ -320,16 +452,25 @@ export default function BookPage() {
 
           <div className="book-detail__actions">
             {isDirty ? (
-              <button type="submit" className="button button--primary">
-                Сохранить
+              <button
+                type="submit"
+                className="button button--primary"
+                disabled={isSaving || isDeleting}
+              >
+                {isSaving ? 'Сохраняем…' : 'Сохранить'}
               </button>
             ) : (
               <button type="button" className="button button--gray" disabled>
                 Сохранено
               </button>
             )}
-            <button type="button" className="button button--danger" onClick={handleDelete}>
-              Удалить
+            <button
+              type="button"
+              className="button button--danger"
+              onClick={handleDelete}
+              disabled={isSaving || isDeleting}
+            >
+              {isDeleting ? 'Удаляем…' : 'Удалить'}
             </button>
           </div>
         </form>

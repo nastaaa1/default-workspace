@@ -1,93 +1,163 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { AUTH_TOKEN_KEY, verifyCode } from '../lib/auth.js';
+import { getAuthErrorMessage } from '../lib/auth.js';
+import { supabase } from '../lib/supabase.js';
 
 const AuthContext = createContext(null);
 
+const LOADING_TEXT = 'Загрузка…';
+const LOGIN_FALLBACK_ERROR = 'Не удалось войти. Попробуйте ещё раз';
+
 /**
- * Проверяет, активен ли токен в sessionStorage.
+ * Возвращает email пользователя в нижнем регистре.
+ * Lowercase обязателен: email участвует в ключе localStorage книг
+ * (`reader-diary:user:{email}:...`), поэтому контракт нельзя менять.
  */
-function isTokenActive() {
-  try {
-    const raw = sessionStorage.getItem(AUTH_TOKEN_KEY);
-    if (!raw) return false;
-    const token = JSON.parse(raw);
-    if (!token.expiresAt) return false;
-    return new Date(token.expiresAt) > new Date();
-  } catch {
-    return false;
-  }
+function toEmail(session) {
+  const value = session?.user?.email;
+  return typeof value === 'string' && value ? value.toLowerCase() : null;
+}
+
+/**
+ * Возвращает идентификатор пользователя Supabase (auth.users.id).
+ * Используется как владелец книг в public.books (user_id).
+ */
+function toUserId(session) {
+  const value = session?.user?.id;
+  return typeof value === 'string' && value ? value : null;
 }
 
 export function AuthProvider({ children }) {
-  const [isAuthenticated, setIsAuthenticated] = useState(() => isTokenActive());
-  const [email, setEmail] = useState(() => {
-    try {
-      const raw = sessionStorage.getItem(AUTH_TOKEN_KEY);
-      if (!raw) return null;
-      return JSON.parse(raw).email ?? null;
-    } catch {
-      return null;
-    }
-  });
-  const [loginError, setLoginError] = useState('');
+  const [session, setSession] = useState(null);
+  const [initializing, setInitializing] = useState(true);
   const [loading, setLoading] = useState(false);
+  const [loginError, setLoginError] = useState('');
 
-  // При монтировании проверяем токен (на случай если sessionStorage был повреждён)
   useEffect(() => {
-    if (!isTokenActive() && isAuthenticated) {
-      setIsAuthenticated(false);
-      setEmail(null);
+    let cancelled = false;
+
+    // Первичное восстановление сессии. Ошибка означает «не авторизован»:
+    // инициализация завершается, приложение показывает экран входа.
+    supabase.auth
+      .getSession()
+      .then(({ data, error }) => {
+        if (cancelled) return;
+        setSession(error ? null : (data?.session ?? null));
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setSession(null);
+      })
+      .finally(() => {
+        if (cancelled) return;
+        setInitializing(false);
+      });
+
+    // В callback только синхронное обновление состояния — никаких async-операций.
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (cancelled) return;
+      setSession(nextSession ?? null);
+    });
+
+    return () => {
+      cancelled = true;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  const login = useCallback(async (userEmail, password) => {
+    const normalizedEmail = String(userEmail ?? '')
+      .trim()
+      .toLowerCase();
+
+    setLoading(true);
+    setLoginError('');
+
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: normalizedEmail,
+        password,
+      });
+
+      if (error) {
+        const message = getAuthErrorMessage(error);
+        setLoginError(message);
+        return { ok: false, error: message };
+      }
+
+      // Не ждём события onAuthStateChange: сразу фиксируем сессию.
+      setSession(data?.session ?? null);
+      setLoginError('');
+      return { ok: true, error: null };
+    } catch {
+      // Исходную ошибку не логируем: в ней могут быть данные запроса.
+      setLoginError(LOGIN_FALLBACK_ERROR);
+      return { ok: false, error: LOGIN_FALLBACK_ERROR };
+    } finally {
+      setLoading(false);
     }
   }, []);
 
-  const login = useCallback((userEmail) => {
-    const now = new Date();
-    const expires = new Date(now.getTime() + 24 * 60 * 60 * 1000); // 24 часа
-
-    const token = {
-      email: userEmail.toLowerCase(),
-      expiresAt: expires.toISOString(),
-    };
-
-    sessionStorage.setItem(AUTH_TOKEN_KEY, JSON.stringify(token));
-    setIsAuthenticated(true);
-    setEmail(token.email);
+  const logout = useCallback(async () => {
+    setLoading(true);
     setLoginError('');
-  }, []);
 
-  const logout = useCallback(() => {
-    sessionStorage.removeItem(AUTH_TOKEN_KEY);
-    setIsAuthenticated(false);
-    setEmail(null);
-    setLoginError('');
+    try {
+      // scope: 'local' удаляет сессию на этом устройстве даже без сети,
+      // чтобы защищённые страницы сразу стали недоступны. Refresh-токен
+      // при этом отзывается на сервере, когда соединение доступно.
+      await supabase.auth.signOut({ scope: 'local' });
+    } catch {
+      // Локальную сессию всё равно сбрасываем ниже.
+    } finally {
+      setSession(null);
+      setLoading(false);
+    }
   }, []);
-
-  const verify = useCallback(
-    (code, userEmail) => {
-      const targetEmail = userEmail ?? email;
-      if (!targetEmail) {
-        setLoginError('Сначала введите email');
-        return false;
-      }
-      const ok = verifyCode(targetEmail, code);
-      if (!ok) {
-        setLoginError('Неверный код. Попробуйте ещё раз');
-        return false;
-      }
-      setLoginError('');
-      return true;
-    },
-    [email],
-  );
 
   const clearError = useCallback(() => setLoginError(''), []);
 
+  const email = useMemo(() => toEmail(session), [session]);
+  const userId = useMemo(() => toUserId(session), [session]);
+  const isAuthenticated = Boolean(session?.user);
+
   const value = useMemo(
-    () => ({ isAuthenticated, email, login, logout, verify, loginError, loading, setLoading, clearError }),
-    [isAuthenticated, email, login, logout, verify, loginError, loading, clearError],
+    () => ({
+      isAuthenticated,
+      email,
+      userId,
+      login,
+      logout,
+      loginError,
+      loading,
+      initializing,
+      clearError,
+    }),
+    [
+      isAuthenticated,
+      email,
+      userId,
+      login,
+      logout,
+      loginError,
+      loading,
+      initializing,
+      clearError,
+    ],
   );
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={value}>
+      {initializing ? (
+        <main className="page page--narrow">
+          <p className="login-hint">{LOADING_TEXT}</p>
+        </main>
+      ) : (
+        children
+      )}
+    </AuthContext.Provider>
+  );
 }
 
 export function useAuth() {

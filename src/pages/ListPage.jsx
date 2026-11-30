@@ -32,9 +32,27 @@ function normalizeForSearch(value) {
 }
 
 export default function ListPage() {
-  const { books, filter, setFilter, searchQuery, setSearchQuery } = useBooks();
+  const {
+    books,
+    booksLoading,
+    booksError,
+    reloadBooks,
+    filter,
+    setFilter,
+    searchQuery,
+    setSearchQuery,
+  } = useBooks();
   const { email, logout } = useAuth();
   const searchInputRef = useRef(null);
+
+  // Первая загрузка: списка ещё нет, поэтому вместо пустого состояния
+  // показываем индикатор. Повторная загрузка не прячет уже показанные книги.
+  const isInitialLoading = booksLoading && books.length === 0;
+  const isRefreshing = booksLoading && books.length > 0;
+  const hasLoadError = Boolean(booksError);
+  const isLibraryEmpty = books.length === 0 && !booksLoading && !hasLoadError;
+  // Фильтр не имеет смысла, пока книг нет и идёт загрузка или показывается ошибка.
+  const showFilter = !isInitialLoading && !(hasLoadError && books.length === 0);
 
   const { statusBooks, visibleBooks } = useMemo(() => {
     const byStatus =
@@ -58,10 +76,13 @@ export default function ListPage() {
   const isSearchEmpty =
     books.length > 0 && statusBooks.length > 0 && visibleBooks.length === 0 && hasQuery;
 
-  const counterText =
-    books.length === 0 || filter === 'all'
-      ? `${books.length} ${pluralizeBooks(books.length)}`
-      : `${statusBooks.length} из ${books.length} ${pluralizeBooksFrom(books.length)}`;
+  const counterText = isInitialLoading
+    ? 'Загрузка…'
+    : hasLoadError && books.length === 0
+      ? 'Список недоступен'
+      : books.length === 0 || filter === 'all'
+        ? `${books.length} ${pluralizeBooks(books.length)}`
+        : `${statusBooks.length} из ${books.length} ${pluralizeBooksFrom(books.length)}`;
 
   // Если библиотека опустела, старый запрос не должен скрывать новые книги.
   useEffect(() => {
@@ -76,7 +97,7 @@ export default function ListPage() {
   }
 
   return (
-    <main className="page">
+    <main className="page" aria-busy={booksLoading}>
       <header className="page-head">
         <div>
           <h1>Мои книги</h1>
@@ -95,6 +116,38 @@ export default function ListPage() {
           </button>
         </div>
       </header>
+
+      {isRefreshing && (
+        <p className="hint" role="status" aria-live="polite">
+          Обновляем список книг…
+        </p>
+      )}
+
+      {hasLoadError && (
+        <section className="state-block state-block--error" role="alert">
+          <h2>
+            {books.length > 0
+              ? 'Не удалось обновить список'
+              : 'Не удалось загрузить книги'}
+          </h2>
+          <p>{booksError}</p>
+          <button
+            type="button"
+            className="button button--secondary"
+            onClick={reloadBooks}
+            disabled={booksLoading}
+          >
+            {booksLoading ? 'Загружаем…' : 'Повторить'}
+          </button>
+        </section>
+      )}
+
+      {isInitialLoading && (
+        <section className="state-block" role="status" aria-live="polite">
+          <h2>Загружаем книги…</h2>
+          <p>Это займёт пару секунд.</p>
+        </section>
+      )}
 
       {books.length > 0 && (
         <div className="library-search" role="search">
@@ -137,9 +190,9 @@ export default function ListPage() {
         </div>
       )}
 
-      <StatusFilter value={filter} onChange={setFilter} />
+      {showFilter && <StatusFilter value={filter} onChange={setFilter} />}
 
-      {books.length === 0 && (
+      {isLibraryEmpty && (
         <section className="empty-state">
           <h2>Пока пусто. Добавьте первую книгу</h2>
           <Link className="button button--primary" to="/search">

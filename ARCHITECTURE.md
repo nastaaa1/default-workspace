@@ -4,7 +4,7 @@
 
 ## 1. Обзор
 
-Одностраничное приложение (SPA) на React 19 + Vite 7. Mock-вход по коду на почту (без сервера, имитация). Данные хранятся в браузере, разделены по пользователям. Нет настоящего бэкенда, нет облачной синхронизации.
+Одностраничное приложение (SPA) на React 19 + Vite 7. Вход — через Supabase Auth по email и паролю. Книги хранятся в Supabase PostgreSQL (`public.books`) и изолированы по пользователям через RLS; пользовательские обложки — в IndexedDB браузера.
 
 ### Стек
 
@@ -13,8 +13,9 @@
 | Фреймворк | React 19, Vite 7 |
 | Роутинг | react-router-dom 7 |
 | Стили | Обычный CSS, тёмная тема (DESIGN.md), без UI-библиотек |
-| Хранилище | `localStorage` (книги), `sessionStorage` (auth) |
-| Авторизация | Mock: email → код в UI, без отправки письма |
+| Хранилище книг | Supabase PostgreSQL, `public.books`, RLS |
+| Хранилище обложек | IndexedDB (`reader-diary-covers`) |
+| Авторизация | Supabase Auth: email + пароль, сессия и автообновление токена — на стороне `@supabase/supabase-js` |
 | Внешний поиск | Open Library API (`https://openlibrary.org/search.json`) |
 | Менеджер пакетов | pnpm 11+ (в `pnpm-workspace.yaml` override `rollup → npm:@rollup/wasm-node@^4`) |
 
@@ -32,16 +33,20 @@ src/
     SearchPage.jsx                  — /search : поиск по Open Library
     BookPage.jsx                    — /book/:id : карточка одной книги
   components/
-    LoginPage.jsx                   — /login : email → код → авторизация
-    CodeInput.jsx                   — Одно большое поле для 6-значного кода (моноширинный шрифт)
+    LoginPage.jsx                   — /login : email + пароль → Supabase Auth
     BookCard.jsx                    — Компактная карточка для сетки
     BookCover.jsx                   — Обложка или заглушка с инициалами
     RatingStars.jsx                 — 5 кликабельных звёзд
     StatusFilter.jsx                — Сегментированный фильтр по статусам
   lib/
-    auth.js                         — Mock-данные, валидация email, проверка кода
-    storage.js                      — Чтение/запись/удаление из localStorage (с учётом пользователя)
+    auth.js                         — Валидация email и русские тексты ошибок Supabase Auth
+    supabase.js                     — Клиент Supabase из VITE_* переменных
+    books-api.js                    — CRUD public.books, маппинг и классификация ошибок
+    cover-store.js                  — IndexedDB для кастомных обложек
+    storage.js                      — Legacy localStorage; приложением не используется
     openlibrary.js                  — Обёртка над API Open Library
+supabase/
+  schema.sql                        — Таблица, индексы, trigger, RLS-политики
 ```
 
 ### Кратко о каждом модуле
@@ -49,15 +54,16 @@ src/
 | Модуль | Роль |
 |---|---|
 | `App.jsx` | Создаёт `createBrowserRouter` с маршрутами `/login`, `/`, `/search`, `/book/:id`, `*` → `/`. `ProtectedRoute` оборачивает защищённые маршруты. |
-| `AuthContext.jsx` | Держит `isAuthenticated`, `email`, `login`, `logout`, `verify`. `sessionStorage` для токена (24 часа). |
-| `BooksContext.jsx` | Держит `books`, `filter`, `searchQuery`, `drafts`. Передаёт `user` (email) в `storage.js` для персонификации ключей. Поиск сбрасывается при смене пользователя. |
-| `LoginPage.jsx` | Экран `/login`: email → код (одно большое поле) → проверка → успешный вход. После ввода кода: «Вхожу…» → «✓ Вход подтверждён» → автоматический переход на `/`. |
-| `CodeInput.jsx` | Одно большое поле для ввода 6-значного кода (моноширинный шрифт, placeholder `000000`). |
-| `storage.js` | Низкоуровневый доступ к `localStorage`. `getUserStorageKey(user)` формирует персонифицированный ключ. `loadBooks`, `saveBook`, `deleteBook` принимают `user`. |
+| `AuthContext.jsx` | Держит `isAuthenticated`, `email` (lowercase), `userId`, `login(email, password)`, `logout()`, `loading`, `initializing`, `loginError`, `clearError`. Восстанавливает сессию через `getSession()`, слушает `onAuthStateChange` и отписывается при размонтировании. |
+| `BooksContext.jsx` | Держит `books`, `booksLoading`, `booksError`, `filter`, `searchQuery`, `drafts`. Загружает книги через `fetchBooks()`, защищает от устаревших ответов и смены пользователя. CRUD — асинхронный, через `books-api.js`. |
+| `LoginPage.jsx` | Экран `/login`: email + пароль, валидация, «Войти» / «Вхожу…», ошибка входа. После успеха — переход на `/`; уже авторизованный пользователь перенаправляется на `/`. |
+| `books-api.js` | `fetchBooks`, `createBook`, `updateBook`, `deleteBook`; преобразование snake_case ↔ camelCase; нормализация; `BooksApiError` и русские сообщения. `user_id` не передаётся. |
+| `cover-store.js` | IndexedDB-обёртка: `saveCover`, `loadCover`, `deleteCover`, `loadAllBookIds`, `clearAllCovers`. |
+| `storage.js` | Legacy-доступ к `localStorage`. Оставлен для обратной совместимости, но нигде не импортируется; старые книги не читаются и не мигрируют. |
 | `openlibrary.js` | Функция `searchBooks(query, signal)` → GET к Open Library с полями `key,title,author_name,first_publish_year,cover_i`. `AbortController` для отмены устаревших запросов. |
-| `ListPage.jsx` | Фильтрует `books` по `filter` и `searchQuery` (название + автор), показывает счётчик с русскими склонениями и строку «Найдено: N», рендерит `BookCard` в `.book-grid`. |
-| `SearchPage.jsx` | Debounce 400 мс → `searchBooks`. Результаты помечаются как уже добавленные по `sourceKey` (проверка и против `books`, и против `drafts`). |
-| `BookPage.jsx` | Форму с полями `status`, `rating`, `notes`. `useBlocker` + `beforeunload` для защиты от ухода без сохранения. Кнопка «Сохранить» меняет состояние. |
+| `ListPage.jsx` | Показывает загрузку/ошибку/повторную загрузку; фильтрует `books` по `filter` и `searchQuery` (название + автор), выводит счётчик и строку «Найдено: N», рендерит `BookCard`. |
+| `SearchPage.jsx` | Debounce 400 мс → `searchBooks`. Пока библиотека грузится, добавление заблокировано. Результаты помечаются как уже добавленные по `sourceKey` (проверка против `books` и `drafts`); год нормализуется. |
+| `BookPage.jsx` | Форма `status`, `rating`, `notes`; асинхронные `saveDraft` / `updateBook` / `removeBook` с блокировкой кнопок и сообщениями об ошибках. `useBlocker` + `beforeunload` для защиты от ухода без сохранения. |
 | `BookCard.jsx` | `<Link to="/book/:id">` → обложка + название + автор. |
 | `BookCover.jsx` | `<img>` с fallback на заглушку: `onError`, `naturalWidth ≤ 1`, пустой URL → инициалы из названия на фоне `#2C3440`. |
 | `RatingStars.jsx` | 5 `<button>`-звёзд. Повторный клик по текущей звезде сбрасывает в 0. |
@@ -69,19 +75,32 @@ src/
 
 | Поле | Тип | Обязательно | Значение по умолчанию | Источник |
 |---|---|---|---|---|
-| `id` | `string` (UUID v4) | **Да** | — | `crypto.randomUUID()` |
-| `title` | `string` | **Да** | — | Open Library |
-| `author` | `string` | Нет | `''` | Первый автор из Open Library |
-| `year` | `number \| null` | Нет | `null` | `first_publish_year` |
-| `coverUrl` | `string \| null` | Нет | `null` | `covers.openlibrary.org/b/id/{cover_i}-M.jpg` |
+| `id` | `string` (UUID) | **Да** | — | `crypto.randomUUID()` на клиенте; совпадает с ключом обложки в IndexedDB |
+| `title` | `string` | **Да** | — | Open Library / ручная форма |
+| `author` | `string` | Нет | `''` | Первый автор Open Library |
+| `year` | `number \| null` | Нет | `null` | `first_publish_year`; только целое `> 0` |
+| `coverUrl` | `string \| null` | Нет | `null` | Внешний URL (`covers.openlibrary.org/...`) или `blob:` из IndexedDB в памяти |
+| `openLibraryCoverUrl` | `string \| null` | Нет | `null` | Оригинальный URL обложки Open Library (fallback) |
 | `status` | `'want' \| 'reading' \| 'read'` | Нет | `'want'` | Селект на странице книги |
 | `rating` | `int` 0–5 | Нет | `0` (без оценки) | Звёзды |
 | `notes` | `string` | Нет | `''` | Текстовая область |
-| `sourceKey` | `string \| null` | Нет | `null` | `key` из Open Library |
-| `createdAt` | ISO-строка | Нет | `new Date().toISOString()` при создании | Момент сохранения в localStorage |
-| `updatedAt` | ISO-строка | Нет | `new Date().toISOString()` при каждом сохранении | Момент последнего сохранения |
+| `sourceKey` | `string \| null` | Нет | `null` | `key` из Open Library; пустая строка → `null` |
+| `createdAt` | ISO-строка | Нет | `now()` на сервере при INSERT | Supabase |
+| `updatedAt` | ISO-строка | Нет | `now()` на сервере при INSERT/UPDATE | Supabase + trigger |
 
-**Нормализация** (`storage.js → normalizeBook`): при чтении из localStorage каждое поле приводится к ожидаемому типу. Запись без `id` или пустого `title` отбрасывается. Неподходящие `status` / `rating` / даты заменяются на дефолт.
+**Соответствие колонкам `public.books`:**
+
+| Приложение | Supabase |
+|---|---|
+| `coverUrl` | `cover_url` |
+| `openLibraryCoverUrl` | `open_library_cover_url` |
+| `sourceKey` | `source_key` |
+| `createdAt` | `created_at` |
+| `updatedAt` | `updated_at` |
+
+`user_id` есть только в таблице: клиент его не читает и не передаёт. Владельца выставляет `default auth.uid()`.
+
+**Нормализация** (`books-api.js`): год — целое `> 0` или `null`; рейтинг — целое 0–5; статус — только три допустимых значения; `sourceKey` обрезается и пустая строка становится `null`; `cover_url` не принимает `blob:`. SQL дополнительно проверяет непустой `title`, `year > 0`, статус, рейтинг и непустой `source_key`.
 
 ## 4. Связи
 
@@ -89,33 +108,60 @@ src/
 
 `sourceKey` — единственный связующий элемент:
 - Единственный идентификатор **издания** из Open Library.
-- Используется для защиты от дублей: два документа с одинаковым `sourceKey` не могут существовать одновременно (в `books` или в `drafts`).
-- Используется как ключ в словаре черновиков `drafts: { [sourceKey]: Book }`.
+- Используется для защиты от дублей: два документа с одинаковым `sourceKey` не могут существовать одновременно у одного пользователя.
+- В Supabase это закреплено частичным уникальным индексом `books_user_id_source_key_uidx` по `(user_id, source_key) where source_key is not null`.
+- Используется как ключ в словаре черновиков `drafts: { [sourceKey]: Book }`; для ручной книги без `sourceKey` — ключ по `id`.
 
 ## 5. Хранение данных
 
-### 5.1 `localStorage` (источник правды)
+### 5.1 Supabase `public.books` (источник правды)
 
-- Ключ для пользователя: `reader-diary:user:{email}:reader-diary:v1`
-- Если пользователь не авторизован — базовый ключ `reader-diary:v1` (для обратной совместимости)
-- Формат: JSON-массив `Book[]`
-- Лимит: ~5 МБ на origin (сотни книг с текстом)
-- Доступ: только через `storage.js` — `loadBooks`, `saveBook`, `deleteBook`
-- **Персонализация:** каждый пользователь имеет свой уникальный ключ. Данные двух пользователей (`user@example.com` и `reader@example.com`) хранятся в разных ключах и не пересекаются.
-- `loadBooks(user)` и `saveBook(book, user)` принимают `user` (email) для формирования правильного ключа.
+- Схема: [`supabase/schema.sql`](supabase/schema.sql), применяется вручную в Supabase SQL Editor.
+- Таблица: `id uuid PK`, `user_id uuid default auth.uid()`, `title`, `author`, `year`, `cover_url`, `open_library_cover_url`, `status`, `rating`, `notes`, `source_key`, `created_at`, `updated_at`.
+- Ограничения: непустой `title`, `year is null or year > 0`, `status in ('want','reading','read')`, `rating between 0 and 5`, непустой `source_key`.
+- Уникальность: `books_user_id_source_key_uidx` по `(user_id, source_key) where source_key is not null`.
+- Сортировка выборки: `created_at ASC, id ASC`.
+- `user_id` выставляет сервер; клиент его не передаёт. Даты при INSERT тоже не передаются, `updated_at` обновляет trigger.
+- `id` передаётся клиентским UUID: он должен совпадать с ключом обложки в IndexedDB.
+- Доступ только через `books-api.js` (`fetchBooks`, `createBook`, `updateBook`, `deleteBook`). Ошибки приводятся к `BooksApiError` с `kind`.
+- Дубли определяются по имени ограничения: `23505` + `books_user_id_source_key_uidx` → `duplicate_source_key`; другие `23505` → `unique_violation`.
 
-### 5.2 React State (текущий срез)
+**RLS:** включён на таблице. Политики `select` / `insert` / `update` / `delete` разрешают только строки, где `user_id = auth.uid()`. Анонимный доступ к таблице отозван. RLS — окончательный барьер изоляции, клиентские проверки его не заменяют.
+
+### 5.2 Legacy `localStorage`
+
+- Старые книги остаются по ключам `reader-diary:user:{email}:reader-diary:v1` и `reader-diary:v1`.
+- Приложение их не читает, не перезаписывает и не мигрирует.
+- `src/lib/storage.js` сохранён, но не импортируется ни одним модулем.
+- Удаление книги в Supabase не удаляет её старую запись в `localStorage`.
+
+### 5.3 React State (текущий срез)
 
 | Значение | Где | Что |
 |---|---|---|
-| `books` | `BooksContext` | Массив из `localStorage`, загружается при маунте и при смене пользователя (`useEffect` по `user`). `loadBooks(user)` с защитой от битого JSON. |
-| `filter` | `BooksContext` | Текущий статусный фильтр. Живёт в контексте, а не в URL, поэтому не сбрасывается при возврате из карточки. |
-| `searchQuery` | `BooksContext` | Запрос поиска по своим книгам (название + автор). Живёт в контексте, чтобы сохраняться при возврате из карточки; сбрасывается при смене пользователя и при пустой библиотеке. |
-| `drafts` | `BooksContext` | Словарь `{ [sourceKey]: Book }` — книги, выбранные из поиска, но ещё не сохранённые в `localStorage`. |
+| `books` | `BooksContext` | Массив книг текущего пользователя из Supabase. Наружу отдаётся только если `loadedUserId === userId`. |
+| `booksLoading` | `BooksContext` | `true` при первой загрузке, смене пользователя или повторной загрузке. |
+| `booksError` | `BooksContext` | Русский текст ошибки загрузки; сбрасывается при успешной загрузке и смене пользователя. |
+| `reloadBooks()` | `BooksContext` | Запускает повторную загрузку. |
+| `filter` | `BooksContext` | Текущий статусный фильтр. Сбрасывается в `all` при смене пользователя. |
+| `searchQuery` | `BooksContext` | Запрос поиска по своим книгам. Сбрасывается при смене пользователя и при пустой библиотеке. |
+| `drafts` | `BooksContext` | Словарь черновиков `{ [sourceKey или id]: Book }`; живёт только в памяти. |
 | `form` | `BookPage` | Копия `{ status, rating, notes }` для редактирования. |
-| `baseline` | `BookPage` | Снимок `form` при загрузке. Сравнивается с `form` для определения `isDirty`. |
+| `baseline` | `BookPage` | Снимок `form` после успешной загрузки/сохранения. Определяет `isDirty`. |
 
-### 5.3 `location.state` (навигация)
+**Защита от книг предыдущего пользователя:** при смене `userId` старый массив перестаёт отдаваться наружу сразу (проверка при рендере), состояние очищается, текущий запрос отменяется через `AbortController`, а устаревшие ответы и снимки отбрасываются. Дополнительно `dataVersionRef` не даёт применить снимок `fetchBooks`, если во время загрузки книга уже была создана/изменена/удалена.
+
+### 5.4 `IndexedDB` (кастомные обложки)
+
+- База `reader-diary-covers`, версия 1; stores `covers` и `index`.
+- Blob-обложки хранятся только локально, по ключу `bookId`.
+- В Supabase попадают только внешние URL: `cover_url` и `open_library_cover_url`.
+- `blob:` URL не отправляется в Supabase и не затирает внешний URL.
+- При загрузке страницы обложки восстанавливаются из IndexedDB и заменяют `coverUrl` в памяти.
+- При удалении книги обложка удаляется из IndexedDB отдельно; ошибка очистки не отменяет удаление книги.
+- При отказе от черновика его обложка удаляется из IndexedDB, и переход ждёт завершения очистки.
+
+### 5.5 `location.state` (навигация)
 
 При переходе из поиска на новую книгу:
 ```js
@@ -123,21 +169,20 @@ navigate(`/book/${book.id}`, { state: { isNew: true, sourceKey } })
 ```
 Это временный канал — данные читаются на `BookPage` и не сохраняются.
 
-## 5.4 `sessionStorage` (авторизация)
+### 5.6 Сессия Supabase (авторизация)
 
-| Ключ | Формат | Срок жизни |
-|---|---|---|
-| `authToken` | `{"email": "user@example.com", "expiresAt": "ISO-8601"}` | 24 часа или закрытие вкладки |
+Сессией управляет `@supabase/supabase-js`: клиент создаётся в `src/lib/supabase.js` из `VITE_SUPABASE_URL` и `VITE_SUPABASE_PUBLISHABLE_KEY` (значения лежат в `.env.local`, в репозиторий не попадают). Сессия хранится штатными средствами библиотеки, токен обновляется автоматически.
 
 | Сценарий | Что происходит |
 |---|---|
-| Вход | `login(email)` → запись токена в `sessionStorage` → навигация на `/` |
-| Обновление страницы | `AuthContext` проверяет `isTokenActive()` → восстанавливает сессию |
-| Выход | `logout()` → удаление токена → навигация на `/login` |
-| Истечение срока | Токен не валиден → редирект на `/login` |
+| Загрузка приложения | `AuthProvider` вызывает `getSession()`; пока идёт восстановление — заглушка «Загрузка…». Ошибка восстановления = «не авторизован» |
+| Вход | `LoginPage` → `login(email, password)` → `signInWithPassword` → переход на `/` |
+| Обновление страницы | Сессия восстанавливается из хранилища Supabase; повторный вход не нужен |
+| Выход | `logout()` → `signOut({ scope: 'local' })` → сессия удалена → `/login` |
+| Истечение срока | Автообновление токена; при неудаче — событие `SIGNED_OUT`, редирект на `/login` |
 | Неавторизованный доступ | `ProtectedRoute` → редирект на `/login` |
 
-**Важно:** это mock — токен хранится в plain text, не шифруется. Не является защитой данных.
+**Важно:** `AuthContext` отдаёт `userId` (`session.user.id`) — это владелец книг. `email` остаётся в нижнем регистре для совместимости со старыми ключами `localStorage`, но на доступ к книгам больше не влияет. Регистрация, сброс пароля и OAuth не реализованы.
 
 ---
 
@@ -145,79 +190,92 @@ navigate(`/book/${book.id}`, { state: { isNew: true, sourceKey } })
 
 | Ограничение | Причина / следствие |
 |---|---|
-| Нет бэкенда | Данные живут только в браузере пользователя |
-| Нет синхронизации между вкладками | Последняя запись побеждает (last-write-wins), `storage.js` не слушает `storage`-event |
-| Лимит ~5 МБ | Практически не ограничен для v1, но при сотнях книг с длинными заметками может упереться |
-| Нет поиска по своим заметкам | Данные только в `localStorage`, без индекса |
-| Mock-авторизация | Код показывается в UI, sessionStorage plain text. Не защищает данные. |
+| Книги только в Supabase | Без сети новый список не загрузится; кэша книг в `localStorage` нет |
+| Нет Realtime | Изменения в другой вкладке/устройстве не приходят автоматически; нужна перезагрузка или `reloadBooks()` |
+| Обложки не в Supabase Storage | Кастомные обложки привязаны к браузеру: на другом устройстве их не будет |
+| Старые книги не мигрируют | Записи в `localStorage` остаются, но не отображаются |
+| Нет регистрации / сброса пароля / OAuth | Аккаунты создаются вне приложения |
 | Фильтр и поиск не в URL | При прямом переходе на `/` фильтр всегда `'all'`, поиск пустой; после F5 запрос сбрасывается |
 | Нет экспорта / импорта JSON | Не входит в v1 |
-| Нет обработки переполнения `localStorage` | `saveBook` выбрасывает ошибку, пользователь видит «Не удалось сохранить изменения» |
+| Нет автоматических тестов | Проверки ручные + `pnpm build` |
+| Схема применяется вручную | `supabase/schema.sql` не выполняется приложением автоматически |
 
 ---
 
 ## 7. Диаграмма 1 — Модель данных
 
 ```
-┌─────────────────────────────────────────────────┐
-│ localStorage (персонифицированное хранение)       │
-│                                                  │
-│  Ключ: reader-diary:user:{email}:reader-diary:v1 │
-│                                                  │
-│  Пример: reader-diary:user:user@example.com:reader-diary:v1
-│         reader-diary:user:reader@example.com:reader-diary:v1
-│                                                  │
-│  [ Book ]                                        │
-│  ┌──────────────────────────────────────────┐   │
-│  │ id         : "a3f8b2c1-..."               │   │
-│  │ title      : "Мастер и Маргарита"         │   │
-│  │ author     : "Михаил Булгаков"            │   │
-│  │ year       : 1967                         │   │
-│  │ coverUrl   : "https://covers.openlib..."  │   │
-│  │ status     : "read"                       │   │
-│  │ rating     : 5                            │   │
-│  │ notes      : "Шедевр..."                  │   │
-│  │ sourceKey  : "/works/OL36999384W"         │   │
-│  │ createdAt  : "2026-11-21T10:00:..."       │   │
-│  │ updatedAt  : "2026-11-21T10:05:..."       │   │
-│  └──────────────────────────────────────────┘   │
-│         │                                        │
-│         └── sourceKey уникален для каждой        │
-│             записи. Связей между записями нет.   │
-│                                                  │
-│  Хранится как JSON-массив: [ Book, Book, ... ]   │
-│                                                  │
-│  Каждый пользователь имеет СВОЙ набор данных,    │
-│  хранящийся в отдельном ключе localStorage.      │
-└─────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────┐
+│ Supabase PostgreSQL: public.books                     │
+│                                                       │
+│  RLS: user_id = auth.uid() для select/insert/update/  │
+│       delete; анонимный доступ отозван                │
+│                                                       │
+│  [ Book ]                                             │
+│  ┌───────────────────────────────────────────────┐   │
+│  │ id                     uuid PK                 │   │
+│  │ user_id                uuid default auth.uid() │   │
+│  │ title                  text not null           │   │
+│  │ author                 text default ''         │   │
+│  │ year                   integer null или > 0    │   │
+│  │ cover_url              внешний URL | null      │   │
+│  │ open_library_cover_url внешний URL | null      │   │
+│  │ status                 want|reading|read       │   │
+│  │ rating                 smallint 0–5            │   │
+│  │ notes                  text default ''         │   │
+│  │ source_key             text | null             │   │
+│  │ created_at             timestamptz now()       │   │
+│  │ updated_at             timestamptz now()       │   │
+│  └───────────────────────────────────────────────┘   │
+│                                                       │
+│  UNIQUE (user_id, source_key) WHERE source_key IS NOT │
+│  NULL — books_user_id_source_key_uidx                 │
+└──────────────────────────────────────────────────────┘
+             ▲                         │
+             │ books-api.js            │ books-api.js
+             │ INSERT/UPDATE/DELETE    │ SELECT
+             │                         ▼
+┌──────────────────────────────────────────────────────┐
+│ BooksContext (React state)                            │
+│                                                       │
+│  books: Book[]          ← данные текущего пользователя│
+│  booksLoading / booksError / reloadBooks()            │
+│  filter: "all"|"want"|"reading"|"read"                │
+│  drafts: { [sourceKey|id]: Book } ← только в памяти   │
+│                                                       │
+│  При смене userId: старый список сразу скрывается,    │
+│  запрос отменяется, состояние очищается               │
+└──────────────────────────────────────────────────────┘
 
-┌─────────────────────────────────────────────────┐
-│ BooksContext (React state)                       │
-│                                                  │
-│  books: Book[]          ← копия localStorage     │
-│  filter: "all"|"want"|"reading"|"read"           │
-│  drafts: {                                        │
-│    "/works/OL36999384W": Book  ← ещё не в        │
-│  }                                              │
-│                                                  │
-│  При смене пользователя useEffect перезагружает  │
-│  книги из localStorage для нового user.           │
-│                                                  │
-│  Черновик существует, пока пользователь           │
-│  не нажмёт «Сохранить» или не уйдёт без          │
-│  сохранения                                      │
-└─────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────┐
+│ IndexedDB: reader-diary-covers                        │
+│                                                       │
+│  covers: { bookId, blob }  ← кастомные обложки        │
+│  index:  { bookId }                                   │
+│                                                       │
+│  blob: URL живёт только в текущей вкладке и никогда   │
+│  не отправляется в Supabase                           │
+└──────────────────────────────────────────────────────┘
+
+┌──────────────────────────────────────────────────────┐
+│ Legacy localStorage (не читается приложением)          │
+│                                                       │
+│  reader-diary:user:{email}:reader-diary:v1            │
+│  reader-diary:v1                                      │
+│                                                       │
+│  Старые книги остаются нетронутыми; миграции нет.     │
+└──────────────────────────────────────────────────────┘
 ```
 
 **Объяснение:**
 
-Всё приложение крутится вокруг одной записи `Book`. В `localStorage` они хранятся плоским массивом — без внешних ключей, без вложенностей. Каждая запись уникальна по `id` (UUID). `sourceKey` — идентификатор издания из Open Library — используется как маркер уникальности: не может быть двух книг с одинаковым `sourceKey`, ни в основном списке, ни в черновиках.
+Приложение работает с одной сущностью `Book`. В Supabase строки хранятся в `public.books` и изолированы RLS: каждый пользователь видит только свои записи. `id` — UUID, созданный на клиенте; он же служит ключом кастомной обложки в IndexedDB. `sourceKey` — идентификатор издания Open Library; уникальный индекс не даёт одному пользователю сохранить две книги с одинаковым `sourceKey`.
 
-**Персонализация:** каждый пользователь (`user@example.com`, `reader@example.com`) имеет свой уникальный ключ в `localStorage`. Данные не пересекаются — это как будто два разных человека используют приложение.
+`BooksContext` держит загруженный список и словарь черновиков `drafts`. Черновики живут только в памяти: после успешного `createBook` запись добавляется в `books`, а черновик удаляется. При смене пользователя контекст не показывает старый список даже на один рендер: наружу отдаётся массив только при совпадении `loadedUserId` и `userId`.
 
-`BooksContext` держит копию массива из `localStorage` + дополнительный словарь черновиков `drafts`. Черновики — это книги, которые пользователь выбрал из поиска, но ещё не сохранил. Они живут только в памяти: как только пользователь нажимает «Сохранить», черновик переносится в `books` через `saveBook`, а из словаря удаляется.
+Кастомные обложки остаются в IndexedDB браузера. В Supabase хранятся только внешние URL; `blob:` в `cover_url` не попадает.
 
-При смене пользователя `useEffect` в `BooksContext` автоматически перезагружает книги из `localStorage` для нового пользователя.
+Старые книги в `localStorage` сохранены для обратной совместимости, но приложение их больше не читает и не мигрирует.
 
 ---
 
@@ -251,9 +309,9 @@ navigate(`/book/${book.id}`, { state: { isNew: true, sourceKey } })
      │                │                  │    статус, rating, notes
      │                │                  │
      │                │                  │ 7. Клик «Сохранить»
-     │                │                  │    → saveDraft(sourceKey)
-     │                │                  │       → storage.saveBook(draft)
-     │                │                  │       → запись в localStorage
+     │                │                  │    → await saveDraft()
+     │                │                  │       → createBook() → INSERT
+     │                │                  │       → в public.books
      │                │                  │       → черновик удалён
      │                │                  │
      │ 8. Возврат     │                  │
@@ -262,7 +320,7 @@ navigate(`/book/${book.id}`, { state: { isNew: true, sourceKey } })
      │                                    │
      └────────────────────────────────────┘
           Книга отображается в сетке,
-          все изменения — в localStorage
+          данные — в Supabase public.books
 ```
 
 **Пошагово:**
@@ -271,11 +329,13 @@ navigate(`/book/${book.id}`, { state: { isNew: true, sourceKey } })
 |---|---|---|
 | 1 | `ListPage` | Клик по «+ Добавить книгу» → `Link to="/search"` |
 | 2–3 | `SearchPage` | Ввод → debounce 400 мс → `fetch(openlibrary.org)` → массив `docs` |
-| 4 | `SearchPage` | Клик «Добавить» → `createDraft(item)` → новый `Book` с `status: 'want'`, `rating: 0` → навигация на `/book/:id` с `state: { isNew: true, sourceKey }` |
+| 4 | `SearchPage` | Проверка `booksLoading` и дублей по `books` / `draftsRef`; клик «Добавить» → `createDraft(item)` → новый `Book` с `status: 'want'`, `rating: 0` → навигация на `/book/:id` с `state: { isNew: true, sourceKey }` |
 | 5 | `BookPage` | `draftBook = drafts[sourceKey]` → инициализация формы: `{ status, rating, notes }` |
 | 6 | `BookPage` | Пользователь меняет поля → `form` обновляется, `isDirty = true`, кнопка «Сохранить» зелёная |
-| 7 | `BookPage` | Клик «Сохранить» → `saveDraft(sourceKey)` → `persistBook(draft)` → `localStorage.setItem('reader-diary:v1', ...)` → кнопка серая |
+| 7 | `BookPage` | Клик «Сохранить» → `await saveDraft(sourceKey, values)` → `createBook()` → INSERT в `public.books` → черновик удаляется, `books` обновляется → кнопка серая |
 | 8 | `BookPage` | Клик «← Назад» → возврат на `/` → книга из `books` рендерится в сетке |
+
+**Ошибки и дубли:** при ошибке INSERT черновик и введённые данные остаются, `books` не меняется. Если сработал `books_user_id_source_key_uidx`, показывается сообщение о дубле, вторая запись не создаётся. Удаление строки в Supabase и удаление обложки из IndexedDB независимы: ошибка очистки обложки не отменяет успешное удаление книги.
 
 ---
 
@@ -284,10 +344,11 @@ navigate(`/book/${book.id}`, { state: { isNew: true, sourceKey } })
 | Что | Зачем |
 |---|---|
 | Перенести `filter` в URL-параметры | Прямая навигация на `/filter=reading`, шаринг |
-| Добавить бэкенд | Несколько устройств, синхронизация, облачный бэкап |
+| Перенести обложки в Supabase Storage | Кастомные обложки на всех устройствах |
+| Realtime-подписка на `books` | Живая синхронизация вкладок и устройств |
+| Регистрация и сброс пароля | Самостоятельное управление аккаунтом |
 | Поиск по заметкам | Полнотекстовый индекс или простой `.includes()` при росте коллекции |
-| Экспорт / импорт JSON | Миграция между браузерами, бэкап |
-| Обработка переполнения `localStorage` | Показать пользователю сообщение и предложить экспорт |
-| PWA / офлайн-режим | Service worker, кэширование кнопок и стилей |
+| Экспорт / импорт JSON | Бэкап и перенос данных |
+| PWA / офлайн-режим | Service worker, кэширование интерфейса |
 | Нижняя навигация | Табы, добавленные в DESIGN.md, но не входящие в PRD |
 | Группировка по статусам | Визуальные секции на главной странице |
