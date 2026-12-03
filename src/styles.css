@@ -929,6 +929,12 @@ select.input option {
   margin-bottom: 12px;
 }
 
+.auth-warning {
+  color: var(--accent-secondary);
+  font-size: 13px;
+  margin-bottom: 16px;
+}
+
 .login-helpers {
   display: flex;
   align-items: center;
@@ -945,6 +951,17 @@ select.input option {
 
 .login-helpers__separator {
   opacity: 0.4;
+}
+
+.auth-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.auth-actions .button {
+  width: 100%;
 }
 
 /* Code input */

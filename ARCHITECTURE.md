@@ -24,16 +24,18 @@
 ```
 src/
   App.jsx                           — Роутер + AuthProvider + BooksProvider
-  main.jsx                          — Точка входа
+  main.jsx                          — Точка входа + ранняя подписка на recovery-события
   context/
-    AuthContext.jsx                 — Состояние авторизации
+    AuthContext.jsx                 — Состояние авторизации и восстановления пароля
     BooksContext.jsx                — Глобальное состояние (список, фильтр, поиск, CRUD, черновики)
   pages/
     ListPage.jsx                    — /  : сетка книг, поиск, фильтр, счётчик, кнопка «Выход»
     SearchPage.jsx                  — /search : поиск по Open Library
     BookPage.jsx                    — /book/:id : карточка одной книги
   components/
-    LoginPage.jsx                   — /login : email + пароль → Supabase Auth
+    LoginPage.jsx                   — /login : email + пароль, запрос письма для восстановления
+    ResetPasswordPage.jsx           — /reset-password : новый пароль по recovery-ссылке
+    PasswordResetRequestForm.jsx    — Форма запроса письма для LoginPage и ResetPasswordPage
     BookCard.jsx                    — Компактная карточка для сетки
     BookCover.jsx                   — Обложка или заглушка с инициалами
     RatingStars.jsx                 — 5 кликабельных звёзд
@@ -41,6 +43,8 @@ src/
   lib/
     auth.js                         — Валидация email и русские тексты ошибок Supabase Auth
     supabase.js                     — Клиент Supabase из VITE_* переменных
+    recovery-session.js             — sessionStorage-маркер recovery-режима
+    recovery-signal.js              — Ранняя подписка на PASSWORD_RECOVERY
     books-api.js                    — CRUD public.books, маппинг и классификация ошибок
     cover-store.js                  — IndexedDB для кастомных обложек
     storage.js                      — Legacy localStorage; приложением не используется
@@ -53,10 +57,14 @@ supabase/
 
 | Модуль | Роль |
 |---|---|
-| `App.jsx` | Создаёт `createBrowserRouter` с маршрутами `/login`, `/`, `/search`, `/book/:id`, `*` → `/`. `ProtectedRoute` оборачивает защищённые маршруты. |
-| `AuthContext.jsx` | Держит `isAuthenticated`, `email` (lowercase), `userId`, `login(email, password)`, `logout()`, `loading`, `initializing`, `loginError`, `clearError`. Восстанавливает сессию через `getSession()`, слушает `onAuthStateChange` и отписывается при размонтировании. |
+| `App.jsx` | Создаёт `createBrowserRouter` с маршрутами `/login`, `/reset-password`, `/`, `/search`, `/book/:id`, `*` → `/`. `ProtectedRoute` оборачивает защищённые маршруты. |
+| `AuthContext.jsx` | Держит `isAuthenticated`, `email` (lowercase), `userId`, `login(email, password)`, `logout()`, `requestPasswordReset(email)`, `updatePassword(password)`, состояние recovery, `loading`, `initializing`, `loginError`, `clearError`. Восстанавливает сессию через `getSession()`, слушает `onAuthStateChange` и отписывается при размонтировании. |
 | `BooksContext.jsx` | Держит `books`, `booksLoading`, `booksError`, `filter`, `searchQuery`, `drafts`. Загружает книги через `fetchBooks()`, защищает от устаревших ответов и смены пользователя. CRUD — асинхронный, через `books-api.js`. |
-| `LoginPage.jsx` | Экран `/login`: email + пароль, валидация, «Войти» / «Вхожу…», ошибка входа. После успеха — переход на `/`; уже авторизованный пользователь перенаправляется на `/`. |
+| `LoginPage.jsx` | Экран `/login`: email + пароль, валидация, «Войти» / «Вхожу…», ошибка входа, ссылка «Забыли пароль?» и форма запроса письма. После успеха — переход на `/`; уже авторизованный пользователь перенаправляется на `/`. |
+| `ResetPasswordPage.jsx` | Экран `/reset-password`: форма нового пароля только при активном recovery-маркере; состояния проверки, успеха, недействительной ссылки и истёкшей сессии; форма запроса нового письма. |
+| `PasswordResetRequestForm.jsx` | Форма запроса письма: валидация email, вызов `requestPasswordReset()`, нейтральный успех и ошибки. |
+| `recovery-session.js` | sessionStorage-маркер recovery-режима, TTL, привязка к `userId`, завершение и очистка. |
+| `recovery-signal.js` | Одна ранняя подписка на `onAuthStateChange`; создаёт маркер по `PASSWORD_RECOVERY`, очищает при выходе и смене пользователя. |
 | `books-api.js` | `fetchBooks`, `createBook`, `updateBook`, `deleteBook`; преобразование snake_case ↔ camelCase; нормализация; `BooksApiError` и русские сообщения. `user_id` не передаётся. |
 | `cover-store.js` | IndexedDB-обёртка: `saveCover`, `loadCover`, `deleteCover`, `loadAllBookIds`, `clearAllCovers`. |
 | `storage.js` | Legacy-доступ к `localStorage`. Оставлен для обратной совместимости, но нигде не импортируется; старые книги не читаются и не мигрируют. |
@@ -177,12 +185,16 @@ navigate(`/book/${book.id}`, { state: { isNew: true, sourceKey } })
 |---|---|
 | Загрузка приложения | `AuthProvider` вызывает `getSession()`; пока идёт восстановление — заглушка «Загрузка…». Ошибка восстановления = «не авторизован» |
 | Вход | `LoginPage` → `login(email, password)` → `signInWithPassword` → переход на `/` |
+| Запрос письма для восстановления | `LoginPage` / `ResetPasswordPage` → `requestPasswordReset(email)` → `resetPasswordForEmail` → нейтральное сообщение |
+| Recovery-ссылка | `recovery-signal.js` ловит `PASSWORD_RECOVERY`, создаёт active-маркер; `/reset-password` показывает форму нового пароля |
+| Недействительная/истёкшая ссылка | Форма не показывается; выводится сообщение и форма запроса нового письма |
+| Смена пароля | `ResetPasswordPage` → `updatePassword(password)` → `getUser()` + `updateUser()`; успех → экран «Пароль изменён» |
 | Обновление страницы | Сессия восстанавливается из хранилища Supabase; повторный вход не нужен |
 | Выход | `logout()` → `signOut({ scope: 'local' })` → сессия удалена → `/login` |
 | Истечение срока | Автообновление токена; при неудаче — событие `SIGNED_OUT`, редирект на `/login` |
 | Неавторизованный доступ | `ProtectedRoute` → редирект на `/login` |
 
-**Важно:** `AuthContext` отдаёт `userId` (`session.user.id`) — это владелец книг. `email` остаётся в нижнем регистре для совместимости со старыми ключами `localStorage`, но на доступ к книгам больше не влияет. Регистрация, сброс пароля и OAuth не реализованы.
+**Важно:** `AuthContext` отдаёт `userId` (`session.user.id`) — это владелец книг. `email` остаётся в нижнем регистре для совместимости со старыми ключами `localStorage`, но на доступ к книгам больше не влияет. Регистрация и OAuth не реализованы; восстановление пароля реализовано через Supabase Auth.
 
 ---
 
@@ -194,7 +206,7 @@ navigate(`/book/${book.id}`, { state: { isNew: true, sourceKey } })
 | Нет Realtime | Изменения в другой вкладке/устройстве не приходят автоматически; нужна перезагрузка или `reloadBooks()` |
 | Обложки не в Supabase Storage | Кастомные обложки привязаны к браузеру: на другом устройстве их не будет |
 | Старые книги не мигрируют | Записи в `localStorage` остаются, но не отображаются |
-| Нет регистрации / сброса пароля / OAuth | Аккаунты создаются вне приложения |
+| Нет регистрации / OAuth | Аккаунты создаются вне приложения; восстановление пароля реализовано |
 | Фильтр и поиск не в URL | При прямом переходе на `/` фильтр всегда `'all'`, поиск пустой; после F5 запрос сбрасывается |
 | Нет экспорта / импорта JSON | Не входит в v1 |
 | Нет автоматических тестов | Проверки ручные + `pnpm build` |

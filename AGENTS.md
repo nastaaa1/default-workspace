@@ -41,13 +41,13 @@ pnpm preview
 ## 3. Особенности проекта
 
 - **Архитектура:** React 19 + Vite 7, `react-router-dom` 7, обычный CSS без UI-библиотек.
-- **Маршруты:** `/login` (вход), `/` (список), `/search` (поиск), `/book/:id` (карточка), `*` → `/`.
-- **Авторизация:** `AuthContext` — `isAuthenticated`, `email`, `userId`, `login(email, password)`, `logout()`, `loading`, `initializing`, `loginError`, `clearError`. Вход через Supabase Auth (`src/lib/supabase.js`). `initializing` — пока сессия восстанавливается, рендерится «Загрузка…», а `BooksProvider` не монтируется, чтобы книги загрузились сразу для нужного пользователя. Защищённые маршруты через `ProtectedRoute` в `App.jsx`.
+- **Маршруты:** `/login` (вход и запрос письма для восстановления), `/reset-password` (новый пароль по recovery-ссылке), `/` (список), `/search` (поиск), `/book/:id` (карточка), `*` → `/`.
+- **Авторизация:** `AuthContext` — `isAuthenticated`, `email`, `userId`, `login(email, password)`, `logout()`, `requestPasswordReset(email)`, `updatePassword(password)`, состояние recovery, `loading`, `initializing`, `loginError`, `clearError`. Вход через Supabase Auth (`src/lib/supabase.js`). `initializing` — пока сессия восстанавливается, рендерится «Загрузка…», а `BooksProvider` не монтируется, чтобы книги загрузились сразу для нужного пользователя. Защищённые маршруты через `ProtectedRoute` в `App.jsx`.
 - **Книги (Supabase):** источник правды — `public.books`, доступ только через `src/lib/books-api.js` (`fetchBooks`, `createBook`, `updateBook`, `deleteBook`). `userId` — владелец; `user_id` с клиента не передаётся, его выставляет `default auth.uid()`, изоляция — RLS. `created_at` / `updated_at` выставляет сервер; при INSERT клиент передаёт свой UUID `id`, чтобы он совпал с ключом обложки. Сортировка `created_at ASC, id ASC`.
 - **Старый localStorage (книги):** ключи `reader-diary:user:{email}:reader-diary:v1` и `reader-diary:v1` остаются нетронутыми. Приложение их не читает, не перезаписывает и не мигрирует. `src/lib/storage.js` сохранён, но не импортируется.
 - **Сессия (auth):** управляется `@supabase/supabase-js` штатно (хранение сессии и автообновление токена). `email` в контексте всегда в нижнем регистре — это часть старых ключей localStorage. Старый ключ `authToken` в `sessionStorage` больше не используется.
 - **Кастомные обложки:** `src/lib/cover-store.js` — IndexedDB обёртка (`saveCover`, `loadCover`, `deleteCover`, `loadAllBookIds`, `clearAllCovers`). Blob-обложки хранятся только локально, восстанавливаются при загрузке страницы. В Supabase `cover_url` / `open_library_cover_url` содержат только внешние URL; `blob:` не отправляется. Supabase Storage не используется.
-- **Auth-утилиты:** `src/lib/auth.js` — `isValidEmail` и `getAuthErrorMessage` (русские тексты ошибок без исходного сообщения Supabase).
+- **Auth-утилиты:** `src/lib/auth.js` — `isValidEmail`, `isValidPassword`, `getAuthErrorMessage`, redirect URL и чтение ошибок из URL (русские тексты без исходного сообщения Supabase). Recovery-режим — `src/lib/recovery-session.js` и `src/lib/recovery-signal.js`.
 - **Поиск:** `src/lib/openlibrary.js` → `https://openlibrary.org/search.json`, debounce 400 мс, `AbortController`.
 - **Контекст:** `src/context/BooksContext.jsx` — `books`, `booksLoading`, `booksError`, `reloadBooks`, `addBook`, `updateBook`, `removeBook`, `uploadCover(bookId, file)`, `removeCover(bookId, fallbackUrl)`, `createDraft`, `saveDraft`, `removeDraft`, фильтр статуса, `searchQuery` / `setSearchQuery`. CRUD асинхронный, через `books-api.js`; при ошибке локальное состояние не меняется. При смене `userId` старые книги не отдаются наружу, запрос отменяется, фильтр и поиск сбрасываются. Поиск идёт по названию и автору без учёта регистра; запрос живёт в контексте и сбрасывается при пустой библиотеке. Поле поиска на главной скрыто, если книг нет. `uploadCover` сохраняет blob в IndexedDB и обновляет `coverUrl` в памяти.
 - **Структура:**
@@ -55,9 +55,9 @@ pnpm preview
   ```
   src/
     pages/      ListPage, SearchPage, BookPage
-    components/ BookCard, BookCover, RatingStars, StatusFilter, LoginPage
+    components/ BookCard, BookCover, RatingStars, StatusFilter, LoginPage, ResetPasswordPage, PasswordResetRequestForm
     context/    BooksContext, AuthContext
-    lib/        books-api.js, cover-store.js, openlibrary.js, auth.js, supabase.js, storage.js (legacy)
+    lib/        books-api.js, cover-store.js, openlibrary.js, auth.js, supabase.js, recovery-session.js, recovery-signal.js, storage.js (legacy)
     App.jsx, main.jsx, styles.css
   supabase/
     schema.sql
@@ -76,6 +76,7 @@ pnpm preview
 | Сборка | `pnpm build` проходит без ошибок |
 | Маршруты | `/`, `/search`, `/book/:id` работают, `*` редиректит на `/` |
 | Вход | `/login`: email + пароль → Supabase Auth; неверные данные → «Неверный email или пароль»; успех → `/` |
+| Восстановление пароля | `/login` → «Забыли пароль?» → форма запроса; `/reset-password` без активного маркера → сообщение и форма запроса нового письма |
 | Сессия | F5 сохраняет вход; «Выход» → `/login`; `/`, `/search`, `/book/:id` без сессии → `/login` |
 | Книги | `public.books`: создание, изменение, удаление сохраняются после F5; RLS не даёт видеть чужие записи |
 | RLS | Войти двумя аккаунтами через приложение: книги первого не видны второму; вернуться первым — книги на месте |
