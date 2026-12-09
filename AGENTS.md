@@ -10,8 +10,9 @@
 | [PLAN-2026-11-11-shadcn-migration.md](PLAN-2026-11-11-shadcn-migration.md) | Любой контакт с shadcn-ui или Tailwind | Карту замен, этапы миграции, список НЕ заменяемых компонентов |
 | [PLAN-2026-11-30-supabase-auth.md](PLAN-2026-11-30-supabase-auth.md) | Работы с Supabase Auth, входом и сессией | Что изменено при переходе на email + пароль |
 | [PLAN-2026-11-30-supabase-books.md](PLAN-2026-11-30-supabase-books.md) | Работы с `public.books`, `books-api.js`, RLS | Этапы перевода книг на Supabase и принятые решения |
+| [PLAN-2026-12-01-registration-password-reset.md](PLAN-2026-12-01-registration-password-reset.md) | Работы с регистрацией, подтверждением email и восстановлением пароля | Согласованные сценарии `/register`, `/auth/callback`, `/reset-password` |
 
-**Правило:** никогда не меняй маршрут-карту (`/login`, `/`, `/search`, `/book/:id`) и auth-логику без явного указания.
+**Правило:** никогда не меняй маршрут-карту (`/login`, `/register`, `/auth/callback`, `/reset-password`, `/`, `/search`, `/book/:id`) и auth-логику без явного указания.
 
 ## 2. Как запускать приложение
 
@@ -34,20 +35,21 @@ pnpm preview
 
 Если pnpm ругается на `esbuild ignored build script` — запусти `pnpm approve-builds` или добавь `onlyBuiltDependencies: [esbuild]` в `pnpm-workspace.yaml`.
 
-**Окружение:** Node 24+, pnpm 11+. `.env` и `.env.example` содержат переменные для docker-compose (PostgreSQL, Redis) — они не используются. Параметры Supabase — в `.env.local` (`VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`); значения не коммитятся и не выводятся. Вход — через Supabase Auth по email и паролю; открытая регистрация не реализована.
+**Окружение:** Node 24+, pnpm 11+. `.env` и `.env.example` содержат переменные для docker-compose (PostgreSQL, Redis) — они не используются. Параметры Supabase — в `.env.local` (`VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`); значения не коммитятся и не выводятся. Вход и регистрация — через Supabase Auth по email и паролю; подтверждение email настраивается в Supabase Dashboard.
 
 **Supabase:** схема лежит в `supabase/schema.sql` и применяется вручную в SQL Editor. Публичный ключ попадает в клиентский бандл; безопасность обеспечивается RLS. `service_role` и другие секретные ключи в `VITE_*` не добавлять. Реальные значения `.env.local` не читать, не печатать и не менять без явного указания.
 
 ## 3. Особенности проекта
 
 - **Архитектура:** React 19 + Vite 7, `react-router-dom` 7, обычный CSS без UI-библиотек.
-- **Маршруты:** `/login` (вход и запрос письма для восстановления), `/reset-password` (новый пароль по recovery-ссылке), `/` (список), `/search` (поиск), `/book/:id` (карточка), `*` → `/`.
-- **Авторизация:** `AuthContext` — `isAuthenticated`, `email`, `userId`, `login(email, password)`, `logout()`, `requestPasswordReset(email)`, `updatePassword(password)`, состояние recovery, `loading`, `initializing`, `loginError`, `clearError`. Вход через Supabase Auth (`src/lib/supabase.js`). `initializing` — пока сессия восстанавливается, рендерится «Загрузка…», а `BooksProvider` не монтируется, чтобы книги загрузились сразу для нужного пользователя. Защищённые маршруты через `ProtectedRoute` в `App.jsx`.
+- **Маршруты:** `/login` (вход и запрос письма для восстановления), `/register` (регистрация), `/auth/callback` (подтверждение email, вне `RootLayout`), `/reset-password` (новый пароль по recovery-ссылке), `/` (список), `/search` (поиск), `/book/:id` (карточка), `*` → `/`.
+- **Авторизация:** `AuthContext` — `isAuthenticated`, `email`, `userId`, `login(email, password)`, `register(email, password)`, `resendConfirmation(email)`, `logout()`, `requestPasswordReset(email)`, `updatePassword(password)`, состояние recovery, `loading`, `initializing`, `loginError`, `clearError`. Вход через Supabase Auth (`src/lib/supabase.js`). `initializing` — пока сессия восстанавливается, рендерится «Загрузка…», а `BooksProvider` не монтируется, чтобы книги загрузились сразу для нужного пользователя. Защищённые маршруты через `ProtectedRoute` в `App.jsx`.
 - **Книги (Supabase):** источник правды — `public.books`, доступ только через `src/lib/books-api.js` (`fetchBooks`, `createBook`, `updateBook`, `deleteBook`). `userId` — владелец; `user_id` с клиента не передаётся, его выставляет `default auth.uid()`, изоляция — RLS. `created_at` / `updated_at` выставляет сервер; при INSERT клиент передаёт свой UUID `id`, чтобы он совпал с ключом обложки. Сортировка `created_at ASC, id ASC`.
 - **Старый localStorage (книги):** ключи `reader-diary:user:{email}:reader-diary:v1` и `reader-diary:v1` остаются нетронутыми. Приложение их не читает, не перезаписывает и не мигрирует. `src/lib/storage.js` сохранён, но не импортируется.
 - **Сессия (auth):** управляется `@supabase/supabase-js` штатно (хранение сессии и автообновление токена). `email` в контексте всегда в нижнем регистре — это часть старых ключей localStorage. Старый ключ `authToken` в `sessionStorage` больше не используется.
 - **Кастомные обложки:** `src/lib/cover-store.js` — IndexedDB обёртка (`saveCover`, `loadCover`, `deleteCover`, `loadAllBookIds`, `clearAllCovers`). Blob-обложки хранятся только локально, восстанавливаются при загрузке страницы. В Supabase `cover_url` / `open_library_cover_url` содержат только внешние URL; `blob:` не отправляется. Supabase Storage не используется.
 - **Auth-утилиты:** `src/lib/auth.js` — `isValidEmail`, `isValidPassword`, `getAuthErrorMessage`, redirect URL и чтение ошибок из URL (русские тексты без исходного сообщения Supabase). Recovery-режим — `src/lib/recovery-session.js` и `src/lib/recovery-signal.js`.
+- **Регистрация и подтверждение:** `RegisterPage` валидирует email/пароль/повтор и вызывает только `register()`; при подтверждении email показывает «Проверьте почту» и повторную отправку через `resendConfirmation()` с кулдауном 60 секунд. Существование аккаунта не раскрывается. `AuthCallbackPage` ждёт `initializing`, читает/очищает ошибки URL через `auth.js` и не вызывает Supabase напрямую. `/auth/callback` объявлен вне `RootLayout`, чтобы recovery-маркер не перехватывал подтверждение.
 - **Поиск:** `src/lib/openlibrary.js` → `https://openlibrary.org/search.json`, debounce 400 мс, `AbortController`.
 - **Контекст:** `src/context/BooksContext.jsx` — `books`, `booksLoading`, `booksError`, `reloadBooks`, `addBook`, `updateBook`, `removeBook`, `uploadCover(bookId, file)`, `removeCover(bookId, fallbackUrl)`, `createDraft`, `saveDraft`, `removeDraft`, фильтр статуса, `searchQuery` / `setSearchQuery`. CRUD асинхронный, через `books-api.js`; при ошибке локальное состояние не меняется. При смене `userId` старые книги не отдаются наружу, запрос отменяется, фильтр и поиск сбрасываются. Поиск идёт по названию и автору без учёта регистра; запрос живёт в контексте и сбрасывается при пустой библиотеке. Поле поиска на главной скрыто, если книг нет. `uploadCover` сохраняет blob в IndexedDB и обновляет `coverUrl` в памяти.
 - **Структура:**
@@ -55,7 +57,7 @@ pnpm preview
   ```
   src/
     pages/      ListPage, SearchPage, BookPage
-    components/ BookCard, BookCover, RatingStars, StatusFilter, LoginPage, ResetPasswordPage, PasswordResetRequestForm
+    components/ BookCard, BookCover, RatingStars, StatusFilter, LoginPage, RegisterPage, AuthCallbackPage, ResetPasswordPage, PasswordResetRequestForm
     context/    BooksContext, AuthContext
     lib/        books-api.js, cover-store.js, openlibrary.js, auth.js, supabase.js, recovery-session.js, recovery-signal.js, storage.js (legacy)
     App.jsx, main.jsx, styles.css
@@ -76,6 +78,8 @@ pnpm preview
 | Сборка | `pnpm build` проходит без ошибок |
 | Маршруты | `/`, `/search`, `/book/:id` работают, `*` редиректит на `/` |
 | Вход | `/login`: email + пароль → Supabase Auth; неверные данные → «Неверный email или пароль»; успех → `/` |
+| Регистрация | `/login` → «Зарегистрироваться» → `/register`; локальные ошибки email/пароля/повтора; новый email → «Проверьте почту»; повторная отправка доступна через 60 секунд; существующий email не раскрывается |
+| Подтверждение email | Ссылка из письма → `/auth/callback` → «Email подтверждён» → дневник; использованная/битая ссылка → сообщение и ссылки на вход/регистрацию; `/auth/callback` не перехватывается recovery-маршрутом |
 | Восстановление пароля | `/login` → «Забыли пароль?» → форма запроса; `/reset-password` без активного маркера → сообщение и форма запроса нового письма |
 | Сессия | F5 сохраняет вход; «Выход» → `/login`; `/`, `/search`, `/book/:id` без сессии → `/login` |
 | Книги | `public.books`: создание, изменение, удаление сохраняются после F5; RLS не даёт видеть чужие записи |

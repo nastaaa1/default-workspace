@@ -1,10 +1,10 @@
 # ARCHITECTURE.md — «Дневник читателя»
 
-**Дата последнего обновления:** 2026-11-30
+**Дата последнего обновления:** 2026-12-09
 
 ## 1. Обзор
 
-Одностраничное приложение (SPA) на React 19 + Vite 7. Вход — через Supabase Auth по email и паролю. Книги хранятся в Supabase PostgreSQL (`public.books`) и изолированы по пользователям через RLS; пользовательские обложки — в IndexedDB браузера.
+Одностраничное приложение (SPA) на React 19 + Vite 7. Вход и регистрация — через Supabase Auth по email и паролю, с подтверждением email и восстановлением пароля. Книги хранятся в Supabase PostgreSQL (`public.books`) и изолированы по пользователям через RLS; пользовательские обложки — в IndexedDB браузера.
 
 ### Стек
 
@@ -34,6 +34,8 @@ src/
     BookPage.jsx                    — /book/:id : карточка одной книги
   components/
     LoginPage.jsx                   — /login : email + пароль, запрос письма для восстановления
+    RegisterPage.jsx                — /register : регистрация и повторная отправка подтверждения
+    AuthCallbackPage.jsx            — /auth/callback : завершение подтверждения email
     ResetPasswordPage.jsx           — /reset-password : новый пароль по recovery-ссылке
     PasswordResetRequestForm.jsx    — Форма запроса письма для LoginPage и ResetPasswordPage
     BookCard.jsx                    — Компактная карточка для сетки
@@ -57,10 +59,12 @@ supabase/
 
 | Модуль | Роль |
 |---|---|
-| `App.jsx` | Создаёт `createBrowserRouter` с маршрутами `/login`, `/reset-password`, `/`, `/search`, `/book/:id`, `*` → `/`. `ProtectedRoute` оборачивает защищённые маршруты. |
-| `AuthContext.jsx` | Держит `isAuthenticated`, `email` (lowercase), `userId`, `login(email, password)`, `logout()`, `requestPasswordReset(email)`, `updatePassword(password)`, состояние recovery, `loading`, `initializing`, `loginError`, `clearError`. Восстанавливает сессию через `getSession()`, слушает `onAuthStateChange` и отписывается при размонтировании. |
+| `App.jsx` | Создаёт `createBrowserRouter` с маршрутами `/login`, `/register`, `/reset-password`, `/`, `/search`, `/book/:id`, `*` → `/`. `/auth/callback` объявлен вне `RootLayout`. `ProtectedRoute` оборачивает защищённые маршруты. |
+| `AuthContext.jsx` | Держит `isAuthenticated`, `email` (lowercase), `userId`, `login(email, password)`, `register(email, password)`, `resendConfirmation(email)`, `logout()`, `requestPasswordReset(email)`, `updatePassword(password)`, состояние recovery, `loading`, `initializing`, `loginError`, `clearError`. Восстанавливает сессию через `getSession()`, слушает `onAuthStateChange` и отписывается при размонтировании. |
 | `BooksContext.jsx` | Держит `books`, `booksLoading`, `booksError`, `filter`, `searchQuery`, `drafts`. Загружает книги через `fetchBooks()`, защищает от устаревших ответов и смены пользователя. CRUD — асинхронный, через `books-api.js`. |
-| `LoginPage.jsx` | Экран `/login`: email + пароль, валидация, «Войти» / «Вхожу…», ошибка входа, ссылка «Забыли пароль?» и форма запроса письма. После успеха — переход на `/`; уже авторизованный пользователь перенаправляется на `/`. |
+| `LoginPage.jsx` | Экран `/login`: email + пароль, валидация, «Войти» / «Вхожу…», ошибка входа, ссылка «Забыли пароль?» и форма запроса письма, ссылка «Зарегистрироваться». После успеха — переход на `/`; уже авторизованный пользователь перенаправляется на `/`. |
+| `RegisterPage.jsx` | Экран `/register`: email, пароль и повтор; локальная валидация; регистрация через `register()`. При подтверждении email — «Проверьте почту» и повторная отправка с кулдауном 60 секунд; без подтверждения — переход на `/`. Существование аккаунта не раскрывается. |
+| `AuthCallbackPage.jsx` | Экран `/auth/callback`: ждёт `initializing`; ошибки URL читает и очищает через `auth.js`. При сессии — «Email подтверждён» и переход в дневник; иначе — сообщение и ссылки на вход/регистрацию. Supabase напрямую не вызывает. |
 | `ResetPasswordPage.jsx` | Экран `/reset-password`: форма нового пароля только при активном recovery-маркере; состояния проверки, успеха, недействительной ссылки и истёкшей сессии; форма запроса нового письма. |
 | `PasswordResetRequestForm.jsx` | Форма запроса письма: валидация email, вызов `requestPasswordReset()`, нейтральный успех и ошибки. |
 | `recovery-session.js` | sessionStorage-маркер recovery-режима, TTL, привязка к `userId`, завершение и очистка. |
@@ -185,6 +189,9 @@ navigate(`/book/${book.id}`, { state: { isNew: true, sourceKey } })
 |---|---|
 | Загрузка приложения | `AuthProvider` вызывает `getSession()`; пока идёт восстановление — заглушка «Загрузка…». Ошибка восстановления = «не авторизован» |
 | Вход | `LoginPage` → `login(email, password)` → `signInWithPassword` → переход на `/` |
+| Регистрация | `RegisterPage` → `register(email, password)` → `signUp` с `emailRedirectTo: origin + '/auth/callback'`. При `session === null` — экран «Проверьте почту», иначе переход на `/` |
+| Повторная отправка подтверждения | `RegisterPage` → `resendConfirmation(email)` → `resend({ type: 'signup' })`; кулдаун 60 секунд после отправки, включая первичную регистрацию |
+| Подтверждение email | Письмо → `/auth/callback`; Supabase разбирает токены, `AuthContext` восстанавливает сессию; страница показывает успех или ошибку. Маршрут вне `RootLayout` |
 | Запрос письма для восстановления | `LoginPage` / `ResetPasswordPage` → `requestPasswordReset(email)` → `resetPasswordForEmail` → нейтральное сообщение |
 | Recovery-ссылка | `recovery-signal.js` ловит `PASSWORD_RECOVERY`, создаёт active-маркер; `/reset-password` показывает форму нового пароля |
 | Недействительная/истёкшая ссылка | Форма не показывается; выводится сообщение и форма запроса нового письма |
@@ -194,7 +201,7 @@ navigate(`/book/${book.id}`, { state: { isNew: true, sourceKey } })
 | Истечение срока | Автообновление токена; при неудаче — событие `SIGNED_OUT`, редирект на `/login` |
 | Неавторизованный доступ | `ProtectedRoute` → редирект на `/login` |
 
-**Важно:** `AuthContext` отдаёт `userId` (`session.user.id`) — это владелец книг. `email` остаётся в нижнем регистре для совместимости со старыми ключами `localStorage`, но на доступ к книгам больше не влияет. Регистрация и OAuth не реализованы; восстановление пароля реализовано через Supabase Auth.
+**Важно:** `AuthContext` отдаёт `userId` (`session.user.id`) — это владелец книг. `email` остаётся в нижнем регистре для совместимости со старыми ключами `localStorage`, но на доступ к книгам больше не влияет. Регистрация и подтверждение email реализованы через Supabase Auth; OAuth не реализован. При включённом Confirm email письмо ведёт на `/auth/callback`, а нейтральные ответы не раскрывают существование аккаунта.
 
 ---
 
@@ -206,7 +213,8 @@ navigate(`/book/${book.id}`, { state: { isNew: true, sourceKey } })
 | Нет Realtime | Изменения в другой вкладке/устройстве не приходят автоматически; нужна перезагрузка или `reloadBooks()` |
 | Обложки не в Supabase Storage | Кастомные обложки привязаны к браузеру: на другом устройстве их не будет |
 | Старые книги не мигрируют | Записи в `localStorage` остаются, но не отображаются |
-| Нет регистрации / OAuth | Аккаунты создаются вне приложения; восстановление пароля реализовано |
+| Нет OAuth | Вход и регистрация только по email и паролю; внешние провайдеры не подключены |
+| Подтверждение email зависит от Supabase | Письма и ссылки работают только при настроенных Confirm email, шаблоне и Redirect URLs; лимиты и SMTP задаются в Dashboard |
 | Фильтр и поиск не в URL | При прямом переходе на `/` фильтр всегда `'all'`, поиск пустой; после F5 запрос сбрасывается |
 | Нет экспорта / импорта JSON | Не входит в v1 |
 | Нет автоматических тестов | Проверки ручные + `pnpm build` |
@@ -358,7 +366,7 @@ navigate(`/book/${book.id}`, { state: { isNew: true, sourceKey } })
 | Перенести `filter` в URL-параметры | Прямая навигация на `/filter=reading`, шаринг |
 | Перенести обложки в Supabase Storage | Кастомные обложки на всех устройствах |
 | Realtime-подписка на `books` | Живая синхронизация вкладок и устройств |
-| Регистрация и сброс пароля | Самостоятельное управление аккаунтом |
+| OAuth / внешние провайдеры | Вход через Google и другие сервисы |
 | Поиск по заметкам | Полнотекстовый индекс или простой `.includes()` при росте коллекции |
 | Экспорт / импорт JSON | Бэкап и перенос данных |
 | PWA / офлайн-режим | Service worker, кэширование интерфейса |

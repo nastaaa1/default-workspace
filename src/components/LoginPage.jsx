@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Navigate, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { isValidEmail } from '../lib/auth.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import PasswordResetRequestForm from './PasswordResetRequestForm.jsx';
@@ -120,6 +120,11 @@ export default function LoginPage() {
             >
               Забыли пароль?
             </button>
+          </p>
+
+          <p className="login-helpers">
+            <span className="login-helpers__list">Нет аккаунта?</span>
+            <Link to="/register">Зарегистрироваться</Link>
           </p>
         </form>
       )}

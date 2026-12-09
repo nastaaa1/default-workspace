@@ -13,13 +13,19 @@ import BookPage from './pages/BookPage.jsx';
 import ListPage from './pages/ListPage.jsx';
 import SearchPage from './pages/SearchPage.jsx';
 import LoginPage from './components/LoginPage.jsx';
+import RegisterPage from './components/RegisterPage.jsx';
 import ResetPasswordPage from './components/ResetPasswordPage.jsx';
+import AuthCallbackPage from './components/AuthCallbackPage.jsx';
 
 const router = createBrowserRouter([
+  // Callback подтверждения email вне RootLayout: активный recovery-маркер
+  // не должен перехватывать переход по ссылке подтверждения.
+  { path: '/auth/callback', element: <AuthCallbackPage /> },
   {
     element: <RootLayout />,
     children: [
       { path: '/login', element: <LoginPage /> },
+      { path: '/register', element: <RegisterPage /> },
       { path: '/reset-password', element: <ResetPasswordPage /> },
       { path: '/', element: <ProtectedRoute><ListPage /></ProtectedRoute> },
       { path: '/search', element: <ProtectedRoute><SearchPage /></ProtectedRoute> },

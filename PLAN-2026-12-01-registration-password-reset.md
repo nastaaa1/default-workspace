@@ -1,7 +1,7 @@
 # План: регистрация и восстановление пароля
 
 **Дата:** 2026-12-01
-**Статус:** в работе. Реализованы запрос письма на `/login` и смена пароля на `/reset-password`; регистрация, `/auth/callback` и отдельный `/forgot-password` не реализованы.
+**Статус:** регистрация, подтверждение email и восстановление пароля реализованы. `/register`, `/auth/callback` и форма запроса письма добавлены; отдельный маршрут `/forgot-password` не создавался — запрос письма доступен на `/login` и на экране недействительной recovery-ссылки.
 **Ветка:** `feature/supabase-integration`
 **Связь:** [PRD.md](PRD.md), [ARCHITECTURE.md](ARCHITECTURE.md), [AGENTS.md](AGENTS.md)
 
@@ -29,7 +29,7 @@
 | `/`, `/search`, `/book/:id` | защищённые | Без изменений |
 | `*` | защищённый | Без изменений |
 
-> Фактическое состояние на 2026-12-03: реализованы `/login` (включая форму запроса письма) и `/reset-password`. `/register`, `/forgot-password` и `/auth/callback` пока не реализованы.
+> Фактическое состояние на 2026-12-09: реализованы `/login` (включая форму запроса письма), `/register`, `/auth/callback` и `/reset-password`. Отдельный `/forgot-password` не создавался: запрос письма встроен в `/login` и на экран недействительной recovery-ссылки.
 
 ## Регистрация
 
@@ -128,7 +128,7 @@
 | `src/components/PasswordResetRequestForm.jsx` | Форма запроса письма на `/login` и на экране недействительной recovery-ссылки |
 | `PLAN-2026-12-01-registration-password-reset.md` | Этот план |
 
-> Фактически созданы `recovery-session.js`, `recovery-signal.js`, `ResetPasswordPage.jsx` и `PasswordResetRequestForm.jsx`. `RegisterPage.jsx`, `AuthCallbackPage.jsx` и `ForgotPasswordPage.jsx` не созданы.
+> Фактически созданы `recovery-session.js`, `recovery-signal.js`, `ResetPasswordPage.jsx`, `PasswordResetRequestForm.jsx`, `RegisterPage.jsx` и `AuthCallbackPage.jsx`. Отдельный `ForgotPasswordPage.jsx` не создавался: форма запроса письма используется на `/login` и на экране недействительной recovery-ссылки.
 
 ### Изменяемые
 
@@ -304,3 +304,29 @@
   - `pnpm build` — успешно (604.34 kB JS, 14.10 kB CSS; предупреждение о размере JS-чанка прежнее);
   - статически подтверждено: в компонентах нет прямых вызовов Supabase; запрос письма идёт только через `requestPasswordReset()`; смена пароля — только через `updatePassword()`.
 - Не проверялись в браузере: реальное письмо, переход по recovery-ссылке и фактическая смена пароля. Для этого нужны почтовый ящик и настройки Supabase Dashboard.
+
+### 2026-12-09 — регистрация и `/auth/callback`
+
+**Статус:** выполнен.
+
+- `src/components/RegisterPage.jsx`:
+  - email, пароль, повтор пароля; локальная проверка через `isValidEmail()` / `isValidPassword()` и сравнение значений;
+  - регистрация только через `register()` из `AuthContext`;
+  - при `needsEmailConfirmation` — экран «Проверьте почту», существование аккаунта не раскрывается; коды `user_already_exists` / `email_exists` ведут на тот же экран;
+  - повторная отправка через `resendConfirmation()` с кулдауном 60 секунд и синхронной защитой от двойного клика;
+  - при выключенном Confirm email и созданной сессии — переход на `/`;
+  - ссылка «Войти» на `/login`; авторизованный пользователь перенаправляется на `/`.
+- `src/components/AuthCallbackPage.jsx`:
+  - ждёт завершения `initializing`; ошибки URL читает и очищает через `readAuthRedirectError()` / `clearAuthRedirectErrorFromUrl()`;
+  - при сессии без ошибки — «Email подтверждён» и переход в дневник;
+  - при ошибке или отсутствии сессии — сообщение и ссылки на `/login` и `/register`;
+  - прямых обращений к Supabase нет.
+- `src/App.jsx`: добавлены `/register` и `/auth/callback`; callback объявлен вне `RootLayout`, чтобы recovery-маркер не перехватывал подтверждение.
+- `src/components/LoginPage.jsx`: добавлена ссылка «Зарегистрироваться».
+- `AuthContext.jsx`, `auth.js`, recovery-модули, `supabase.js`, схема, RLS и `.env` не менялись.
+- Проверки:
+  - `pnpm build` — успешно (612.76 kB JS, 14.10 kB CSS; предупреждение о размере JS-чанка прежнее);
+  - `git diff --check` — без ошибок;
+  - статически: в новых компонентах нет `supabase`/`signUp`/`signIn`; регистрация только через `register()`, повторная отправка только через `resendConfirmation()`;
+  - в браузере: рендер и валидация `/register`, ссылка с `/login`, состояния `/auth/callback` без сессии и с `?error_code=otp_expired` (ошибка показана, параметр очищен), успешное состояние при существующей сессии; консоль без ошибок.
+- Не проверялись в браузере: реальная регистрация и отправка письма, переход по настоящей ссылке, кулдаун 60 секунд, Confirm email выключен, rate limit и сетевые ошибки Supabase. Нужны почтовый ящик и настройки Dashboard.
