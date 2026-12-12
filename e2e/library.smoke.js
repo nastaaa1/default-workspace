@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
  */
 const SITE_ORIGIN = 'https://nastaaa1.github.io';
 const SITE_URL = `${SITE_ORIGIN}/default-workspace/`;
-const LIBRARY_URL = /\/default-workspace\/$/;
+const LIBRARY_URL = /\/default-workspace\/?$/;
 const BOOK_TITLE = 'Playwright Smoke Test Book';
 
 const PROJECT_ROOT = fileURLToPath(new URL('..', import.meta.url));
