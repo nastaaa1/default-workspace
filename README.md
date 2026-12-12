@@ -4,6 +4,8 @@ SPA для личного дневника чтения: поиск книг в 
 статусы, оценки, заметки и кастомные обложки. Авторизация и книги — Supabase,
 обложки — IndexedDB браузера.
 
+**Публичная версия:** https://nastaaa1.github.io/default-workspace/ (GitHub Pages).
+
 ![Список книг](screenshots/design/list-desktop.png)
 
 ## Возможности
@@ -31,6 +33,8 @@ SPA для личного дневника чтения: поиск книг в 
 | Хранилище книг | Supabase PostgreSQL, `public.books`, RLS |
 | Кастомные обложки | IndexedDB браузера |
 | Внешний поиск | Open Library API |
+| Тесты | Vitest (unit), Playwright (публичный smoke) |
+| Публикация | GitHub Pages, GitHub Actions |
 | Менеджер пакетов | pnpm |
 
 ## Требования
@@ -66,9 +70,10 @@ pnpm dev
 3. Настройте Authentication:
    - Providers → Email: провайдер включён.
    - Confirm email: включён для сценария «Проверьте почту».
-   - URL Configuration: Site URL и Redirect URLs включают
-     `http://localhost:5173/**` и `http://127.0.0.1:5173/**`;
-     production-домен добавьте при наличии.
+   - URL Configuration: Site URL и Redirect URLs должны включать
+     `http://localhost:5173/**`, `http://127.0.0.1:5173/**` и
+     `https://nastaaa1.github.io/default-workspace/**`.
+     Точный список проверяйте в Supabase Dashboard: он не хранится в репозитории.
    - Emails → Confirm signup: шаблон содержит `{{ .ConfirmationURL }}`,
      ссылка ведёт на `/auth/callback`.
    - Settings: минимальная длина пароля — 8.
@@ -77,6 +82,28 @@ pnpm dev
 
 Без переменных окружения клиент Supabase не создастся, приложение не сможет
 войти и загрузить книги.
+
+## Публикация и CI
+
+Публичная версия собирается Vite и публикуется на GitHub Pages по адресу
+https://nastaaa1.github.io/default-workspace/. Production-сборка использует
+`base: '/default-workspace/'`; для прямых переходов на вложенные маршруты
+`vite.config.js` создаёт `404.html` как SPA-fallback.
+
+Workflow [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) при push
+в `main` выполняет три job:
+
+1. `test-and-build` — `pnpm test`, проверка публичных Supabase-переменных и
+   `pnpm build`;
+2. `deploy` — публикация artifact на GitHub Pages;
+3. `smoke` — Playwright-проверка опубликованного сайта без изменения данных
+   библиотеки.
+
+Deploy и smoke запускаются только для push в `main`, smoke — только после
+успешного deploy. Последний известный run `49020913708` завершился успешно во
+всех трёх job. Публичные `VITE_SUPABASE_URL` и `VITE_SUPABASE_PUBLISHABLE_KEY`
+передаются через GitHub Variables; логин и пароль smoke-аккаунта — только через
+GitHub Secrets и не выводятся в лог.
 
 ## Переменные окружения
 
@@ -105,12 +132,27 @@ Docker Compose использует `.env`. Если вы хотите запу�
 | `pnpm dev` | Vite dev-сервер на `http://localhost:5173/` |
 | `pnpm build` | Production-сборка в `dist/` |
 | `pnpm preview` | Preview собранного приложения |
-| `pnpm test` | Запуск автоматических тестов (Vitest) |
+| `pnpm test` | Unit-тесты Vitest |
+| `pnpm smoke:published` | Playwright smoke-тест опубликованного сайта |
+| `pnpm smoke:published:report` | Открыть HTML-отчёт последнего smoke-теста |
+| `pnpm auth:setup` | Локально подготовить сессию smoke-аккаунта |
 
-Автоматические тесты запускаются командой `pnpm test` (Vitest). Сейчас набор
-покрывает только `src/lib/auth.js` — файл `src/lib/auth.test.js`, 30 сценариев:
-валидация email и пароля и тексты ошибок Supabase Auth. Это не полное покрытие
-приложения: остальные сценарии проверяются вручную и через `pnpm build`.
+## Тестирование
+
+- **Unit-тесты.** `pnpm test` (Vitest) — 30 сценариев в `src/lib/auth.test.js`:
+  валидация email и пароля, тексты ошибок Supabase Auth. Покрыт только
+  `src/lib/auth.js`; остальные модули и сценарии проверяются вручную.
+- **Playwright smoke.** `pnpm smoke:published` проверяет production-сборку по
+  публичному адресу: открывает сайт, авторизует тестовый аккаунт, ждёт загрузку
+  библиотеки и наличие тестовой книги. Тест не создаёт, не изменяет и не
+  удаляет данные библиотеки. Локально использует сессию `.auth/account-c.json`
+  (файл с токенами, в Git не попадает); в CI — `SMOKE_TEST_EMAIL` и
+  `SMOKE_TEST_PASSWORD`. Содержимое сессии и пароли не выводятся.
+- **GitHub Actions.** Workflow выполняет unit-тесты, сборку, deploy и smoke.
+  Smoke прошёл локально и в CI; последний известный run `49020913708` успешен
+  во всех трёх job. Полного автоматического покрытия нет: RLS, регистрация,
+  подтверждение email, восстановление пароля и CRUD дополнительно проверяются
+  вручную.
 
 ## Структура проекта
 
@@ -147,7 +189,37 @@ src/
     supabase.js
 supabase/
   schema.sql
+e2e/
+  library.smoke.js
+scripts/
+  auth-setup.js
+.github/
+  workflows/deploy.yml
+playwright.smoke.config.js
 ```
+
+## Безопасность
+
+- Доступ к `public.books` ограничен RLS: четыре политики SELECT/INSERT/UPDATE/
+  DELETE проверяют `auth.uid() = user_id`; у `anon` нет SELECT, у
+  `authenticated` есть CRUD.
+- `user_id` — `uuid not null default auth.uid()`; клиент его не передаёт.
+- Вручную проверено: аккаунт B не видит книги A, гость не видит личные книги,
+  собственные книги можно создавать, редактировать и удалять.
+- В проверенной production-сборке обнаружены только публичный Supabase URL и
+  publishable-ключ; секретных ключей не обнаружено. Секреты smoke-аккаунта
+  хранятся в GitHub Secrets и не выводятся в логи.
+- Восстановление пароля проверено: новый пароль принимается, старый
+  отклоняется. Ручная проверка не выявила различий в ответах для существующего
+  и несуществующего email; настройка серверной защиты от перечисления аккаунтов
+  не проверена. После сброса пароля другая активная сессия осталась активной;
+  причина отдельно не исследовалась.
+- Прямые API-проверки доступа к чужим записям не проводились; изоляция
+  подтверждена ручными проверками через приложение.
+
+Подробные результаты, разделение «подтверждено / ручная проверка / не
+проверено» и оставшиеся вопросы — в
+[ARCHITECTURE.md](ARCHITECTURE.md#58-результаты-проверки-безопасности).
 
 ## Ограничения текущей версии
 
@@ -161,8 +233,12 @@ supabase/
 - Подтверждение email зависит от настроек Supabase Dashboard, шаблонов и лимитов.
 - Фильтр и поиск не сохраняются в URL и сбрасываются после перезагрузки.
 - Нет экспорта и импорта данных.
-- Автоматические тесты покрывают только `auth.js`; остальные сценарии проверяются вручную.
+- Автотесты покрывают только `auth.js` (30 unit-тестов); Playwright smoke
+  проверяет вход тестовым аккаунтом, загрузку библиотеки и наличие тестовой
+  книги, не изменяя данные библиотеки. Остальные сценарии — вручную.
 - `supabase/schema.sql` применяется вручную.
+- После сброса пароля другая активная сессия осталась активной; причина
+  отдельно не исследовалась.
 
 ## Документация
 

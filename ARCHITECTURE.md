@@ -1,10 +1,10 @@
 # ARCHITECTURE.md — «Дневник читателя»
 
-**Дата последнего обновления:** 2026-12-09
+**Дата последнего обновления:** 2026-12-13
 
 ## 1. Обзор
 
-Одностраничное приложение (SPA) на React 19 + Vite 7. Вход и регистрация — через Supabase Auth по email и паролю, с подтверждением email и восстановлением пароля. Книги хранятся в Supabase PostgreSQL (`public.books`) и изолированы по пользователям через RLS; пользовательские обложки — в IndexedDB браузера.
+Одностраничное приложение (SPA) на React 19 + Vite 7. Вход и регистрация — через Supabase Auth по email и паролю, с подтверждением email и восстановлением пароля. Книги хранятся в Supabase PostgreSQL (`public.books`) и изолированы по пользователям через RLS; пользовательские обложки — в IndexedDB браузера. Production-сборка публикуется как статический сайт на GitHub Pages; серверной части приложения нет, все защищённые операции идут через Supabase.
 
 ### Стек
 
@@ -17,6 +17,8 @@
 | Хранилище обложек | IndexedDB (`reader-diary-covers`) |
 | Авторизация | Supabase Auth: email + пароль, сессия и автообновление токена — на стороне `@supabase/supabase-js` |
 | Внешний поиск | Open Library API (`https://openlibrary.org/search.json`) |
+| Тесты | Vitest (`src/lib/auth.test.js`), Playwright (публичный smoke) |
+| Публикация | GitHub Pages (project site), GitHub Actions |
 | Runtime | Node.js 24+ |
 | Менеджер пакетов | pnpm 12.21.0 (в `pnpm-workspace.yaml` override `rollup → npm:@rollup/wasm-node@^4`) |
 
@@ -54,6 +56,13 @@ src/
     openlibrary.js                  — Обёртка над API Open Library
 supabase/
   schema.sql                        — Таблица, индексы, trigger, RLS-политики
+e2e/
+  library.smoke.js                  — Smoke опубликованного сайта без изменения данных
+scripts/
+  auth-setup.js                     — Локальная подготовка сессии smoke-аккаунта
+.github/
+  workflows/deploy.yml              — test-and-build → deploy → smoke
+playwright.smoke.config.js          — Конфиг Playwright для публичного smoke
 ```
 
 ### Кратко о каждом модуле
@@ -204,6 +213,52 @@ navigate(`/book/${book.id}`, { state: { isNew: true, sourceKey } })
 
 **Важно:** `AuthContext` отдаёт `userId` (`session.user.id`) — это владелец книг. `email` остаётся в нижнем регистре для совместимости со старыми ключами `localStorage`, но на доступ к книгам больше не влияет. Регистрация и подтверждение email реализованы через Supabase Auth; OAuth не реализован. При включённом Confirm email письмо ведёт на `/auth/callback`, а нейтральные ответы не раскрывают существование аккаунта.
 
+### 5.7. Публикация и CI
+
+- Публичная версия: https://nastaaa1.github.io/default-workspace/ — GitHub Pages, project site.
+- Production-сборка использует `base: '/default-workspace/'`. `vite.config.js` копирует `index.html` в `404.html`, чтобы прямые переходы на `/book/:id` и другие вложенные маршруты обрабатывал React Router.
+- Публикация выполняется workflow `.github/workflows/deploy.yml` при push в `main`:
+  1. `test-and-build` — `pnpm install --frozen-lockfile`, `pnpm test`, проверка публичных Supabase-переменных, `pnpm build`;
+  2. `deploy` — публикация artifact на GitHub Pages;
+  3. `smoke` — Playwright-проверка уже опубликованного сайта.
+- `deploy` и `smoke` запускаются только для push в `main`; smoke зависит от успешного deploy.
+- `VITE_SUPABASE_URL` и `VITE_SUPABASE_PUBLISHABLE_KEY` передаются через GitHub Variables. Это публичные значения, они попадают в клиентский бандл. `SMOKE_TEST_EMAIL` и `SMOKE_TEST_PASSWORD` передаются только в job `smoke` через GitHub Secrets и не выводятся в лог.
+- Playwright smoke: открывает публичный сайт, авторизует тестовый аккаунт, ждёт загрузку библиотеки и проверяет наличие тестовой книги; данные библиотеки не создаёт, не изменяет и не удаляет. Trace/video выключены, screenshot только при падении, отчёт не публикуется как artifact.
+- Последний известный run `49020913708` завершился успешно во всех трёх job. Playwright smoke пройден локально и в CI.
+
+### 5.8. Результаты проверки безопасности
+
+**Подтверждено**
+
+| Область | Результат |
+|---|---|
+| RLS | Включён на `public.books` |
+| Политики | Запрос к `pg_policies` подтвердил четыре политики: SELECT, INSERT, UPDATE, DELETE |
+| Условие доступа | Все политики ограничивают доступ условием `auth.uid() = user_id` |
+| Роли | У `anon` нет SELECT; у `authenticated` есть SELECT, INSERT, UPDATE, DELETE |
+| Владелец | `user_id` — `uuid not null default auth.uid()` |
+| Trigger | `books_set_updated_at` включён и проверен вручную |
+| Индексы | Индексы таблицы `books` проверены |
+| Тесты | 30 unit-тестов пройдены; Playwright smoke пройден локально и в CI |
+| CI | Run `49020913708`: `test-and-build`, `deploy`, `smoke` успешны |
+
+**Ручные проверки через приложение**
+
+- Аккаунт A видит собственные книги.
+- Аккаунт B не видит книги аккаунта A.
+- Гость не видит личные книги.
+- Аккаунт B может создавать, редактировать и удалять собственные книги; изменения сохраняются после F5.
+- Восстановление пароля работает: новый пароль принимается, старый отклоняется.
+- Ручная проверка не выявила различий в ответах формы восстановления для существующего и несуществующего email; настройка серверной защиты от перечисления аккаунтов не проверена.
+- После сброса пароля другая активная сессия осталась активной (ручная проверка). Причина отдельно не исследовалась; это не подтверждённая уязвимость, зафиксировано как известное ограничение.
+
+**Не проверено**
+
+- Прямые API-проверки доступа к чужим записям не проводились. Изоляция подтверждена ручными проверками через приложение, а не отдельными запросами к PostgREST от имени другого пользователя.
+- Настройки Supabase Dashboard: точный allowlist Redirect URLs, Email enumeration protection, серверная password policy, rate limits, JWT/session lifetime. Публичный settings endpoint подтверждает включённый email-провайдер, включённую регистрацию и `mailer_autoconfirm: false`, но не содержит этих деталей.
+- Содержимое логов GitHub Actions без авторизации не просматривалось; отсутствие утечки секретов подтверждается конфигурацией workflow и успешными шагами.
+- Branch protection и required checks для `main` не проверены.
+
 ---
 
 ## 6. Ограничения текущей реализации
@@ -218,8 +273,9 @@ navigate(`/book/${book.id}`, { state: { isNew: true, sourceKey } })
 | Подтверждение email зависит от Supabase | Письма и ссылки работают только при настроенных Confirm email, шаблоне и Redirect URLs; лимиты и SMTP задаются в Dashboard |
 | Фильтр и поиск не в URL | При прямом переходе на `/` фильтр всегда `'all'`, поиск пустой; после F5 запрос сбрасывается |
 | Нет экспорта / импорта JSON | Не входит в v1 |
-| Автотесты покрывают только `auth.js` | `pnpm test` (Vitest): 30 сценариев в `src/lib/auth.test.js`; остальное — ручные проверки + `pnpm build` |
+| Автотесты покрывают `auth.js` и публичный smoke | `pnpm test` (Vitest): 30 сценариев в `src/lib/auth.test.js`; Playwright smoke проверяет вход тестовым аккаунтом, загрузку библиотеки и наличие книги, не изменяя данные библиотеки; RLS, auth-сценарии и CRUD — вручную |
 | Схема применяется вручную | `supabase/schema.sql` не выполняется приложением автоматически |
+| После сброса пароля сессия остаётся | Ручная проверка: другая активная сессия осталась активной. Причина отдельно не исследовалась; это не подтверждённая уязвимость |
 
 ---
 
