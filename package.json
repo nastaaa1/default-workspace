@@ -12,7 +12,10 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "auth:setup": "node scripts/auth-setup.js",
+    "smoke:published": "playwright test --config=playwright.smoke.config.js",
+    "smoke:published:report": "playwright show-report playwright-report"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.119.2",
@@ -21,6 +24,7 @@
     "react-router-dom": "^7.18.5"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@vitejs/plugin-react": "^5.2.0",
     "vite": "^7.3.8",
     "vitest": "^5.1.2"

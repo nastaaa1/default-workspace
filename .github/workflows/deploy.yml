@@ -90,3 +90,62 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  smoke:
+    name: Smoke test published site
+    # Запускается только после успешного деплоя и только для push в main.
+    needs: deploy
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Секреты аккаунта C доступны только этому job, через env шагов ниже.
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      # deploy-pages может завершиться чуть раньше, чем GitHub Pages начнёт
+      # отдавать сайт. Ждём доступности, но не дольше 2 минут.
+      - name: Wait for published site
+        run: |
+          for attempt in $(seq 1 20); do
+            if curl -fsS -o /dev/null https://nastaaa1.github.io/default-workspace/; then
+              exit 0
+            fi
+            sleep 6
+          done
+          echo "Опубликованный сайт не ответил за 2 минуты."
+          exit 1
+
+      # Значения секретов не выводятся. GitHub маскирует их в логах.
+      - name: Verify smoke secrets
+        env:
+          SMOKE_TEST_EMAIL: ${{ secrets.SMOKE_TEST_EMAIL }}
+          SMOKE_TEST_PASSWORD: ${{ secrets.SMOKE_TEST_PASSWORD }}
+        run: |
+          if [ -z "$SMOKE_TEST_EMAIL" ] || [ -z "$SMOKE_TEST_PASSWORD" ]; then
+            echo "Не заданы секреты SMOKE_TEST_EMAIL и/или SMOKE_TEST_PASSWORD."
+            exit 1
+          fi
+
+      - name: Run published smoke test
+        env:
+          SMOKE_TEST_EMAIL: ${{ secrets.SMOKE_TEST_EMAIL }}
+          SMOKE_TEST_PASSWORD: ${{ secrets.SMOKE_TEST_PASSWORD }}
+        run: pnpm smoke:published

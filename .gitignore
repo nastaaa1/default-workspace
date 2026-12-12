@@ -22,3 +22,12 @@ coverage/
 *.log
 npm-debug.log*
 pnpm-debug.log*
+
+# Playwright smoke-test artifacts (local only)
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+
+# Local Playwright session for account C (tokens, never commit)
+.auth/
