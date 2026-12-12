@@ -53,12 +53,17 @@ export function isValidPassword(password) {
  */
 export function getAuthRedirectUrl(path) {
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  // BASE_URL в production — /default-workspace/, в dev — /. Ссылки Supabase
+  // должны вести внутрь подпапки GitHub Pages, а не в корень домена.
+  const base = import.meta.env.BASE_URL || '/';
+  const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+  const urlPath = `${normalizedBase}${normalizedPath.replace(/^\//, '')}`;
 
   if (typeof window === 'undefined' || !window.location?.origin) {
-    return normalizedPath;
+    return urlPath;
   }
 
-  return `${window.location.origin}${normalizedPath}`;
+  return `${window.location.origin}${urlPath}`;
 }
 
 /**

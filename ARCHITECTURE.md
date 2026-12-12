@@ -17,7 +17,8 @@
 | Хранилище обложек | IndexedDB (`reader-diary-covers`) |
 | Авторизация | Supabase Auth: email + пароль, сессия и автообновление токена — на стороне `@supabase/supabase-js` |
 | Внешний поиск | Open Library API (`https://openlibrary.org/search.json`) |
-| Менеджер пакетов | pnpm 11+ (в `pnpm-workspace.yaml` override `rollup → npm:@rollup/wasm-node@^4`) |
+| Runtime | Node.js 24+ |
+| Менеджер пакетов | pnpm 12.21.0 (в `pnpm-workspace.yaml` override `rollup → npm:@rollup/wasm-node@^4`) |
 
 ## 2. Структура модулей
 
@@ -217,7 +218,7 @@ navigate(`/book/${book.id}`, { state: { isNew: true, sourceKey } })
 | Подтверждение email зависит от Supabase | Письма и ссылки работают только при настроенных Confirm email, шаблоне и Redirect URLs; лимиты и SMTP задаются в Dashboard |
 | Фильтр и поиск не в URL | При прямом переходе на `/` фильтр всегда `'all'`, поиск пустой; после F5 запрос сбрасывается |
 | Нет экспорта / импорта JSON | Не входит в v1 |
-| Нет автоматических тестов | Проверки ручные + `pnpm build` |
+| Автотесты покрывают только `auth.js` | `pnpm test` (Vitest): 30 сценариев в `src/lib/auth.test.js`; остальное — ручные проверки + `pnpm build` |
 | Схема применяется вручную | `supabase/schema.sql` не выполняется приложением автоматически |
 
 ---

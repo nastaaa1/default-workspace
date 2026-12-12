@@ -279,12 +279,18 @@ Google OAuth и другие внешние провайдеры, Realtime и ж
 
 ## Запуск и настройка
 
+Требования: Node.js 24+, pnpm 12.21.0.
+
 ```bash
 pnpm install
 cp .env.example .env.local   # затем заменить placeholder-значения
-pnpm dev                     # http://127.0.0.1:5173/
+pnpm dev                     # http://localhost:5173/ (host: true)
 pnpm build
 ```
+
+`pnpm dev` слушает порт 5173 (`strictPort`). В `vite.config.js` включён
+`host: true`, поэтому сервер доступен по локальной сети; не выставляйте его
+в публичную сеть.
 
 В `.env.local` нужны только публичные параметры проекта:
 

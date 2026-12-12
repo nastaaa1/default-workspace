@@ -17,6 +17,10 @@ import RegisterPage from './components/RegisterPage.jsx';
 import ResetPasswordPage from './components/ResetPasswordPage.jsx';
 import AuthCallbackPage from './components/AuthCallbackPage.jsx';
 
+// В production BASE_URL = /default-workspace/, поэтому маршруты работают
+// из подпапки GitHub Pages. В dev BASE_URL = /.
+const routerBasename = import.meta.env.BASE_URL.replace(/\/$/, '') || '/';
+
 const router = createBrowserRouter([
   // Callback подтверждения email вне RootLayout: активный recovery-маркер
   // не должен перехватывать переход по ссылке подтверждения.
@@ -33,7 +37,7 @@ const router = createBrowserRouter([
       { path: '*', element: <ProtectedRoute><Navigate to="/" replace /></ProtectedRoute> },
     ],
   },
-]);
+], { basename: routerBasename });
 
 /**
  * Общий layout. Автоматически переводит на /reset-password один раз на

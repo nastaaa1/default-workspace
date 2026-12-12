@@ -20,9 +20,13 @@
 # Установка (если нужно)
 pnpm install
 
+# Подготовка локального окружения
+cp .env.example .env.local
+# заполнить VITE_SUPABASE_URL и VITE_SUPABASE_PUBLISHABLE_KEY
+
 # Dev-сервер
 pnpm dev
-# → http://127.0.0.1:5173/ (host 127.0.0.1, strictPort, не публикуется)
+# → http://localhost:5173/ (host: true, strictPort; сервер доступен по сети)
 
 # Сборка
 pnpm build
@@ -33,9 +37,9 @@ pnpm preview
 
 **pnpm-workspace.yaml** содержит обязательный override `rollup → npm:@rollup/wasm-node@^4` — без него нативный rollup падает на подписанном node на macOS (`ERR_DLOPEN_FAILED`). Не убирай его.
 
-Если pnpm ругается на `esbuild ignored build script` — запусти `pnpm approve-builds` или добавь `onlyBuiltDependencies: [esbuild]` в `pnpm-workspace.yaml`.
+Если pnpm ругается на `esbuild ignored build script` — запусти `pnpm approve-builds` или добавь `allowBuilds: { esbuild: true }` в `pnpm-workspace.yaml`.
 
-**Окружение:** Node 24+, pnpm 11+. `.env` и `.env.example` содержат переменные для docker-compose (PostgreSQL, Redis) — они не используются. Параметры Supabase — в `.env.local` (`VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`); значения не коммитятся и не выводятся. Вход и регистрация — через Supabase Auth по email и паролю; подтверждение email настраивается в Supabase Dashboard.
+**Окружение:** Node 24+, pnpm 12.21.0. `.env.example` содержит обязательные публичные параметры Supabase (`VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`), которые копируются в `.env.local`; `.env` — необязательный файл для docker-compose (PostgreSQL, Redis), приложением не используется. Значения не коммитятся и не выводятся. Вход и регистрация — через Supabase Auth по email и паролю; подтверждение email настраивается в Supabase Dashboard.
 
 **Supabase:** схема лежит в `supabase/schema.sql` и применяется вручную в SQL Editor. Публичный ключ попадает в клиентский бандл; безопасность обеспечивается RLS. `service_role` и другие секретные ключи в `VITE_*` не добавлять. Реальные значения `.env.local` не читать, не печатать и не менять без явного указания.
 

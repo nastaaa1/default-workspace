@@ -11,13 +11,14 @@ begin;
 --      Все политики разрешают доступ только к строкам, где user_id = auth.uid()
 --      (в политиках используется (select auth.uid()) — рекомендованная форма).
 --
--- Скрипт идемпотентен: повторный запуск не создаёт дубликаты таблицы,
--- индексов, триггера и политик.
+-- Скрипт идемпотентен для повторного создания отсутствующих объектов:
+-- повторный запуск не создаёт дубликаты таблицы, индексов, триггера и политик.
+-- Это не миграция: новые колонки в уже существующую таблицу не добавляются.
 --
 -- ВНИМАНИЕ: скрипт только подготовлен. Он НЕ выполняется автоматически —
 -- запускать вручную в Supabase → SQL Editor.
 --
--- Соответствие полям приложения (src/lib/storage.js):
+-- Соответствие полям приложения (src/lib/books-api.js):
 --   cover_url              <- coverUrl
 --   open_library_cover_url <- openLibraryCoverUrl
 --   source_key             <- sourceKey
@@ -81,7 +82,7 @@ create index if not exists books_user_id_idx
 create index if not exists books_user_id_status_idx
   on public.books (user_id, status);
 
--- Стабильная сортировка «сначала недавно добавленные» (id — tie-breaker).
+-- Стабильная сортировка по возрастанию created_at: сначала старые (id — tie-breaker).
 create index if not exists books_user_id_created_at_id_idx
   on public.books (user_id, created_at, id);
 
